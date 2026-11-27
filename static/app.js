@@ -1,0 +1,1757 @@
+const S = {
+  status: null,
+  config: null,
+  spaces: [],
+  dataset: null,
+  training: null,
+  space: null,
+  points: null,
+  rawPoints: null,
+  genBackground: null,
+  generation: null,
+  selectedToken: null,
+  selectedGen: null,
+  selection: {
+    space: "residual",
+    layer: 1,
+    mode: "full",
+    n_bins: 4,
+    sample: 5000,
+    colorBy: "split",
+    showVoronoi: true,
+    showDensity: true,
+  },
+  loadedReady: false,
+  loadingReady: false,
+  configDirty: false,
+  pollBusy: false,
+  spaceReq: 0,
+  rawReq: 0,
+  step: 0,
+  playing: false,
+  playTimer: null,
+  lastTab: "pipeline",
+};
+
+const $ = (id) => document.getElementById(id);
+const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+const STAGE_LABELS = {
+  data: "Daten",
+  tokenizer: "Tokenizer",
+  training: "Training",
+  activations: "Aktivierungen",
+  stats: "Statistik / PCA / kNN",
+  clusters: "Cluster",
+  metrics: "Metriken",
+  ready: "Bereit",
+};
+
+function clamp(v, a, b) {
+  return Math.max(a, Math.min(b, v));
+}
+
+function fmtNum(v, digits = 3) {
+  if (v === null || v === undefined || Number.isNaN(v)) return "–";
+  if (!Number.isFinite(v)) return v > 0 ? "∞" : "-∞";
+  const a = Math.abs(v);
+  if (a >= 10000) return Math.round(v).toLocaleString("de-DE");
+  if (a >= 100) return v.toFixed(1);
+  if (a >= 10) return v.toFixed(2);
+  return v.toFixed(digits);
+}
+
+function texNum(v, digits = 3) {
+  if (v === null || v === undefined || Number.isNaN(v)) return "?";
+  return fmtNum(v, digits);
+}
+
+function fmtPct(v, digits = 1) {
+  if (v === null || v === undefined || Number.isNaN(v)) return "–";
+  return `${(100 * v).toFixed(digits)}%`;
+}
+
+function fmtDuration(seconds) {
+  seconds = Math.max(0, Number(seconds) || 0);
+  if (seconds < 60) return `${seconds.toFixed(1)}s`;
+  const m = Math.floor(seconds / 60);
+  const s = Math.round(seconds % 60);
+  if (m < 60) return `${m}m ${s}s`;
+  const h = Math.floor(m / 60);
+  return `${h}h ${m % 60}m`;
+}
+
+function fmtBytes(n) {
+  n = Number(n) || 0;
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let i = 0;
+  while (n >= 1024 && i < units.length - 1) {
+    n /= 1024;
+    i++;
+  }
+  return `${n.toFixed(1)} ${units[i]}`;
+}
+
+function escapeHtml(s) {
+  return String(s ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#039;");
+}
+
+function shortSpec(key) {
+  const [space, layer] = key.split(":L");
+  const map = { residual: "res", attention: "attn", mlp: "mlp", logits: "logit" };
+  return `${map[space] || space}:${layer}`;
+}
+
+function debounce(fn, ms) {
+  let t = null;
+  return (...args) => {
+    clearTimeout(t);
+    t = setTimeout(() => fn(...args), ms);
+  };
+}
+
+function renderMath(root = document) {
+  if (!window.temml) return;
+  $$(".math[data-tex]", root).forEach((el) => {
+    if (el.dataset.rendered === "1") return;
+    const tex = el.getAttribute("data-tex") || "";
+    el.innerHTML = "";
+    try {
+      temml.render(tex, el, { throwOnError: false, displayMode: el.classList.contains("block") });
+      el.dataset.rendered = "1";
+    } catch (err) {
+      el.textContent = tex;
+    }
+  });
+}
+
+function mathBlock(tex) {
+  const div = document.createElement("div");
+  div.className = "math block";
+  try {
+    if (window.temml) temml.render(tex, div, { throwOnError: false, displayMode: true });
+    else div.textContent = tex;
+  } catch (err) {
+    div.textContent = tex;
+  }
+  return div;
+}
+
+function toast(message, kind = "info") {
+  const el = document.createElement("div");
+  el.className = "tooltip";
+  el.style.left = "50%";
+  el.style.top = "86px";
+  el.style.transform = "translateX(-50%)";
+  el.style.borderColor = kind === "error" ? "var(--danger)" : "var(--line-2)";
+  el.textContent = message;
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 3200);
+}
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, {
+    headers: { "Content-Type": "application/json" },
+    ...opts,
+  });
+  const text = await res.text();
+  let data = null;
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch (err) {
+    throw new Error(text || `HTTP ${res.status}`);
+  }
+  if (!res.ok) throw new Error(data?.error || text || `HTTP ${res.status}`);
+  return data;
+}
+
+function initTabs() {
+  $$("#tabs button").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const tab = btn.dataset.tab;
+      S.lastTab = tab;
+      $$("#tabs button").forEach((b) => b.classList.toggle("active", b === btn));
+      $$(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tab}`));
+      renderMath($(`tab-${tab}`));
+      if (tab === "space" && S.points) renderSpaceCharts();
+      if (tab === "generator" && S.generation) renderGenerationCharts();
+      if (tab === "training" && S.training) renderTraining();
+      if (tab === "data" && S.dataset) renderDataset();
+    });
+  });
+}
+
+function initControls() {
+  $("btnStart").addEventListener("click", () => startAction("load"));
+  $("btnRetrain").addEventListener("click", () => startAction("retrain"));
+  $("btnRefreshData").addEventListener("click", () => startAction("refresh"));
+  $("btnSaveConfig").addEventListener("click", () => saveConfig("clusters"));
+  $("btnRetrainConfig").addEventListener("click", () => saveConfig("retrain"));
+  $("configEditor").addEventListener("input", () => {
+    S.configDirty = true;
+    $("configError").classList.add("hidden");
+  });
+
+  $("spaceSelect").addEventListener("change", () => {
+    populateLayers();
+    onSelectionChange();
+  });
+  $("layerSelect").addEventListener("change", onSelectionChange);
+  $("clusterMode").addEventListener("change", updateSelectionFromControls);
+  $("nBinsInput").addEventListener("change", updateSelectionFromControls);
+  $("sampleSize").addEventListener("change", () => {
+    updateSelectionFromControls();
+    loadSpace();
+  });
+  $("colorBy").addEventListener("change", () => {
+    updateSelectionFromControls();
+    if (S.points) renderSpaceCharts();
+  });
+  $("showVoronoi").addEventListener("change", () => {
+    updateSelectionFromControls();
+    if (S.points) renderSpaceCharts();
+  });
+  $("showDensity").addEventListener("change", () => {
+    updateSelectionFromControls();
+    if (S.points) renderSpaceCharts();
+  });
+  $("btnApplyClusters").addEventListener("click", applyClusterControls);
+  $("btnReloadSpace").addEventListener("click", loadSpace);
+  $("btnRawPoints").addEventListener("click", loadRawPoints);
+  $("btnRawTop").addEventListener("click", () => {
+    const std = S.space?.dim_stats?.std;
+    if (!std) return;
+    const idx = std.map((v, i) => [v, i]).sort((a, b) => b[0] - a[0]);
+    $("rawDimX").value = idx[0]?.[1] ?? 0;
+    $("rawDimY").value = idx[1]?.[1] ?? 1;
+    loadRawPoints();
+  });
+
+  $("btnGenerate").addEventListener("click", () => runGeneration(false));
+  $("btnEvaluate").addEventListener("click", () => runGeneration(true));
+  $("genStepSlider").addEventListener("input", () => {
+    S.step = Number($("genStepSlider").value);
+    stopPlay();
+    renderGeneration();
+  });
+  $("btnPlay").addEventListener("click", togglePlay);
+
+  window.addEventListener("resize", debounce(() => {
+    if (S.lastTab === "space" && S.points) renderSpaceCharts();
+    if (S.lastTab === "generator" && S.generation) renderGenerationCharts();
+    if (S.lastTab === "training" && S.training) renderTraining();
+  }, 140));
+}
+
+async function pollStatus() {
+  if (S.pollBusy) return;
+  S.pollBusy = true;
+  try {
+    const st = await api("/api/status");
+    S.status = st;
+    renderStatus(st);
+    if (st.ready && !S.loadedReady && !S.loadingReady) loadAllReady();
+    if (!st.ready && S.loadedReady) S.loadedReady = false;
+  } catch (err) {
+    $("statusBadge").textContent = "offline";
+    $("statusBadge").className = "badge err";
+    $("statusMessage").textContent = String(err.message || err);
+  } finally {
+    S.pollBusy = false;
+  }
+}
+
+function renderStatus(st) {
+  const badge = $("statusBadge");
+  badge.textContent = st.error ? "error" : st.stage;
+  badge.className = "badge " + (st.error ? "err" : st.stage === "ready" ? "ok" : st.running ? "warn" : "");
+  $("statusMessage").textContent = st.message || "";
+  $("deviceBadge").textContent = `${st.device || "?"} · ${st.run_dir || ""}`;
+  $("elapsedBadge").textContent = fmtDuration(st.elapsed);
+  $("overallProgress").style.width = `${100 * (st.overall_progress || 0)}%`;
+  $("overallProgressLabel").textContent = `${Math.round(100 * (st.overall_progress || 0))}%`;
+
+  const stageList = $("stageList");
+  stageList.innerHTML = "";
+  (st.stages || []).forEach((stage) => {
+    const div = document.createElement("div");
+    div.className = `stage ${stage.status || "pending"}`;
+    div.innerHTML = `
+      <span class="dot"></span>
+      <span class="stage-name">${escapeHtml(STAGE_LABELS[stage.name] || stage.name)}</span>
+      <span class="stage-progress">${Math.round(100 * (stage.progress || 0))}%</span>
+    `;
+    stageList.appendChild(div);
+  });
+
+  const ds = st.dataset || {};
+  const art = st.artifacts || {};
+  const kv = [
+    ["Stage", st.stage],
+    ["Meldung", st.message],
+    ["Device", st.device],
+    ["Run-Dir", st.run_dir],
+    ["Laufzeit", fmtDuration(st.elapsed)],
+    ["Artefakte", `${art.files?.length ?? 0} Dateien · ${art.total_size_human || fmtBytes(art.total_size || 0)}`],
+    ["Korpus", ds.words ? `${ds.words.toLocaleString("de-DE")} Wörter · ${ds.n_paragraphs} Paragraphen` : "–"],
+    ["Fehler", st.error ? "ja (siehe Log)" : "nein"],
+  ];
+  $("statusDetails").innerHTML = kv.map(([k, v]) => `
+    <div class="k">${escapeHtml(k)}</div>
+    <div class="v">${escapeHtml(String(v ?? "–"))}</div>
+  `).join("");
+
+  const log = $("pipelineLog");
+  log.textContent = (st.logs || []).join("\n");
+  if ($("autoScrollLog").checked) log.scrollTop = log.scrollHeight;
+
+  if (!S.configDirty && st.config) {
+    S.config = st.config;
+    $("configEditor").value = JSON.stringify(st.config, null, 2);
+  }
+  const busy = st.running || (st.stage !== "ready" && st.stage !== "idle" && st.stage !== "error");
+  ["btnStart", "btnRetrain", "btnRefreshData", "btnSaveConfig", "btnRetrainConfig", "btnApplyClusters"].forEach((id) => {
+    if ($(id)) $(id).disabled = busy;
+  });
+  if (st.error) $("statusMessage").title = st.error;
+}
+
+async function startAction(action) {
+  if (action !== "load" && !confirm("Das startet einen neuen Pipeline-Lauf und kann dauern. Weiter?")) return;
+  try {
+    const res = await api("/api/start", { method: "POST", body: JSON.stringify({ action }) });
+    S.loadedReady = false;
+    toast(res.mode ? `Pipeline: ${res.mode}` : "Pipeline gestartet");
+    pollStatus();
+  } catch (err) {
+    toast(String(err.message || err), "error");
+  }
+}
+
+async function loadConfigEditor() {
+  try {
+    const cfg = await api("/api/config");
+    S.config = cfg;
+    if (!S.configDirty) $("configEditor").value = JSON.stringify(cfg, null, 2);
+  } catch (err) {
+    $("configEditor").value = "";
+  }
+}
+
+async function saveConfig(action) {
+  const errBox = $("configError");
+  let parsed = null;
+  try {
+    parsed = JSON.parse($("configEditor").value);
+  } catch (err) {
+    errBox.textContent = `JSON-Fehler: ${err.message}`;
+    errBox.classList.remove("hidden");
+    return;
+  }
+  errBox.classList.add("hidden");
+  try {
+    const res = await api("/api/config", { method: "POST", body: JSON.stringify({ patch: parsed, action }) });
+    S.configDirty = false;
+    S.loadedReady = false;
+    S.config = res.status?.config || parsed;
+    toast(action === "retrain" ? "Retraining gestartet" : "Cluster/Metriken werden neu berechnet");
+    pollStatus();
+  } catch (err) {
+    errBox.textContent = String(err.message || err);
+    errBox.classList.remove("hidden");
+  }
+}
+
+async function loadAllReady() {
+  S.loadingReady = true;
+  try {
+    const [spaces, dataset, training, config] = await Promise.all([
+      api("/api/spaces"),
+      api("/api/dataset"),
+      api("/api/training"),
+      api("/api/config"),
+    ]);
+    S.spaces = spaces;
+    S.dataset = dataset;
+    S.training = training;
+    S.config = config;
+    if (!S.configDirty) $("configEditor").value = JSON.stringify(config, null, 2);
+    populateSpaceSelects();
+    renderDataset();
+    renderTraining();
+    await loadSpace();
+    if (S.lastTab === "generator" && S.generation) renderGenerationCharts();
+    S.loadedReady = true;
+  } catch (err) {
+    toast(`Laden fehlgeschlagen: ${err.message || err}`, "error");
+  } finally {
+    S.loadingReady = false;
+  }
+}
+
+function populateSpaceSelects() {
+  const spaceSel = $("spaceSelect");
+  const layerSel = $("layerSelect");
+  const spaces = [...new Set((S.spaces || []).map((s) => s.space))];
+  if (!spaces.length) return;
+  if (!spaces.includes(S.selection.space)) {
+    S.selection.space = spaces.includes("residual") ? "residual" : spaces[0];
+  }
+  spaceSel.innerHTML = spaces.map((s) => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join("");
+  spaceSel.value = S.selection.space;
+  populateLayers();
+
+  const cfg = S.config || {};
+  const cl = cfg.clustering || {};
+  if (cl.grid_mode) S.selection.mode = cl.grid_mode;
+  if (cl.n_bins) S.selection.n_bins = cl.n_bins;
+  $("clusterMode").value = S.selection.mode;
+  if (S.selection.mode === "kmeans") $("nBinsInput").value = cl.kmeans_clusters || S.selection.n_bins;
+  else if (S.selection.mode === "pq") $("nBinsInput").value = cl.pq_codebook_size || S.selection.n_bins;
+  else $("nBinsInput").value = cl.n_bins || S.selection.n_bins;
+}
+
+function populateLayers() {
+  const space = $("spaceSelect").value;
+  const layerSel = $("layerSelect");
+  const layers = (S.spaces || []).filter((s) => s.space === space).map((s) => s.layer).sort((a, b) => a - b);
+  if (!layers.length) {
+    layerSel.innerHTML = "";
+    return;
+  }
+  if (!layers.includes(Number(S.selection.layer))) {
+    S.selection.layer = layers.includes(1) ? 1 : layers[0];
+  }
+  layerSel.innerHTML = layers.map((l) => `<option value="${l}">Layer ${l}</option>`).join("");
+  layerSel.value = String(S.selection.layer);
+}
+
+function updateSelectionFromControls() {
+  const mode = $("clusterMode").value;
+  const n = Number($("nBinsInput").value) || 4;
+  S.selection.space = $("spaceSelect").value || S.selection.space;
+  S.selection.layer = Number($("layerSelect").value) || S.selection.layer;
+  S.selection.mode = mode;
+  S.selection.n_bins = n;
+  S.selection.sample = Number($("sampleSize").value) || 5000;
+  S.selection.colorBy = $("colorBy").value;
+  S.selection.showVoronoi = $("showVoronoi").checked;
+  S.selection.showDensity = $("showDensity").checked;
+}
+
+function onSelectionChange() {
+  updateSelectionFromControls();
+  loadSpace();
+}
+
+async function applyClusterControls() {
+  updateSelectionFromControls();
+  const mode = S.selection.mode;
+  const n = S.selection.n_bins;
+  const patch = { clustering: {} };
+  if (mode === "kmeans") patch.clustering.kmeans_clusters = n;
+  else if (mode === "pq") patch.clustering.pq_codebook_size = n;
+  else patch.clustering.n_bins = n;
+  patch.clustering.grid_mode = mode;
+  try {
+    const res = await api("/api/config", { method: "POST", body: JSON.stringify({ patch, action: "clusters" }) });
+    S.loadedReady = false;
+    toast(`Cluster-Modus ${mode} · n=${n} wird berechnet`);
+    pollStatus();
+  } catch (err) {
+    toast(String(err.message || err), "error");
+  }
+}
+
+function renderDataset() {
+  if (!S.dataset) return;
+  const d = S.dataset.dataset || {};
+  const t = S.dataset.tokens || {};
+  const tk = S.dataset.tokenizer || {};
+  const kv = [
+    ["Zeichen", d.chars?.toLocaleString("de-DE")],
+    ["Wörter", d.words?.toLocaleString("de-DE")],
+    ["Paragraphen", d.n_paragraphs?.toLocaleString("de-DE")],
+    ["Train-Paragraphen", d.n_train_paragraphs?.toLocaleString("de-DE")],
+    ["Val-Paragraphen", d.n_val_paragraphs?.toLocaleString("de-DE")],
+    ["Split-Modus", d.split_mode],
+    ["max_chars", d.max_chars],
+    ["Text-Hash", d.text_sha256?.slice(0, 16)],
+  ];
+  $("datasetStats").innerHTML = kv.map(([k, v]) => `<div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(String(v ?? "–"))}</div>`).join("");
+
+  const tc = Number(d.train_chars) || 0;
+  const vc = Number(d.val_chars) || 0;
+  const total = tc + vc || 1;
+  const tp = 100 * tc / total;
+  const vp = 100 * vc / total;
+  $("splitBar").innerHTML = `
+    <div class="train" style="width:${tp}%"><span class="label">${tp.toFixed(1)}% train</span></div>
+    <div class="val" style="width:${vp}%"><span class="label">${vp > 6 ? vp.toFixed(1) + "% val" : ""}</span></div>
+  `;
+  $("splitStats").innerHTML = [
+    ["Train-Fraction", fmtPct((d.train_chars || 0) / (d.paragraph_chars || 1))],
+    ["Val-Fraction", fmtPct((d.val_chars || 0) / (d.paragraph_chars || 1))],
+    ["Tokens gesamt", t.n_tokens_full?.toLocaleString("de-DE")],
+    ["Tokens Train", t.n_tokens_train?.toLocaleString("de-DE")],
+    ["Tokens Val", t.n_tokens_val?.toLocaleString("de-DE")],
+    ["Special Tokens", t.n_special?.toLocaleString("de-DE")],
+  ].map(([k, v]) => `<div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(String(v ?? "–"))}</div>`).join("");
+
+  $("tokenStats").innerHTML = [
+    ["Vokabular", tk.vocab_size ?? t.vocab_size],
+    ["Min. Frequenz", S.config?.tokenizer?.min_frequency],
+    ["BOS", t.special_ids?.["<bos>"]],
+    ["EOS", t.special_ids?.["<eos>"]],
+    ["UNK", t.special_ids?.["<unk>"]],
+  ].map(([k, v]) => `<div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(String(v ?? "–"))}</div>`).join("");
+
+  const sample = S.dataset.tokenizer || {};
+  const ids = sample.sample_ids || [];
+  const toks = sample.sample_tokens || [];
+  $("tokenizerSample").innerHTML = ids.map((id, i) => `
+    <span class="token-chip"><span class="id">${id}</span><span class="txt">${escapeHtml(toks[i] ?? "")}</span></span>
+  `).join("") || `<span class="hint">Noch keine Tokenizer-Daten.</span>`;
+
+  $("textPreview").textContent = d.preview || "Noch kein Text geladen.";
+}
+
+function renderTraining() {
+  if (!S.training) return;
+  const hist = S.training.history || {};
+  const entries = hist.history || [];
+  const meta = S.training.model_meta || {};
+  const tr = meta.training || {};
+  drawLossChart(entries);
+  $("trainingSummaryHint").textContent = tr.best_val_loss != null
+    ? `bestes val_loss ${fmtNum(tr.best_val_loss, 4)} @ step ${tr.best_step}`
+    : "";
+
+  const kv = [
+    ["Parameter", (tr.num_parameters || meta.num_parameters || 0).toLocaleString("de-DE")],
+    ["Device", tr.device || S.status?.device],
+    ["Schritte", tr.steps ?? hist.steps],
+    ["Best Step", tr.best_step ?? hist.best_step],
+    ["Best Val Loss", fmtNum(tr.best_val_loss ?? hist.best_val_loss, 4)],
+    ["Last Val Loss", fmtNum(tr.last_val_loss ?? hist.last_val_loss, 4)],
+    ["Early Stop", tr.stopped_early ? "ja" : "nein"],
+    ["Dauer", fmtDuration(tr.elapsed ?? hist.elapsed)],
+    ["Val vorhanden", hist.have_val ? "ja" : "nein"],
+  ];
+  $("trainingStats").innerHTML = kv.map(([k, v]) => `<div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(String(v ?? "–"))}</div>`).join("");
+  $("checkpointList").innerHTML = (S.training.checkpoints || []).map((c) => `
+    <div class="k">${escapeHtml(c.name)}</div><div class="v">${fmtBytes(c.size)}</div>
+  `).join("");
+
+  const rows = entries.slice(-80).reverse();
+  $("historyTable").innerHTML = `
+    <thead><tr><th>Step</th><th>Train</th><th>Val</th><th>LR</th><th>Zeit</th></tr></thead>
+    <tbody>${rows.map((e) => `
+      <tr>
+        <td class="num">${e.step}</td>
+        <td class="num">${fmtNum(e.train_loss, 4)}</td>
+        <td class="num">${fmtNum(e.val_loss, 4)}</td>
+        <td class="num">${e.lr != null ? e.lr.toExponential(2) : "–"}</td>
+        <td class="num">${fmtDuration(e.elapsed)}</td>
+      </tr>`).join("")}</tbody>
+  `;
+}
+
+async function loadSpace() {
+  if (!S.loadedReady && !S.status?.ready) return;
+  updateSelectionFromControls();
+  const req = ++S.spaceReq;
+  const sel = S.selection;
+  const q = `space=${encodeURIComponent(sel.space)}&layer=${sel.layer}&mode=${encodeURIComponent(sel.mode)}&n_bins=${sel.n_bins}`;
+  try {
+    const [details, points] = await Promise.all([
+      api(`/api/space?${q}`),
+      api(`/api/space/points?${q}&sample=${sel.sample}`),
+    ]);
+    if (req !== S.spaceReq) return;
+    S.space = details;
+    S.points = points;
+    renderSpaceDetails();
+    renderSpaceCharts();
+    loadRawPoints();
+  } catch (err) {
+    toast(`Space laden fehlgeschlagen: ${err.message || err}`, "error");
+  }
+}
+
+function renderSpaceDetails() {
+  if (!S.space) return;
+  const d = S.space;
+  const c = d.cluster || {};
+  const m = d.metrics || {};
+  const title = `${d.space} · Layer ${d.layer} · dim ${d.dim}`;
+  $("scatterTitle").textContent = `PCA-Projektion · ${title}`;
+  $("scatterHint").textContent = `${d.n_train.toLocaleString("de-DE")} Train · ${d.n_val.toLocaleString("de-DE")} Val`;
+
+  $("clusterSummary").innerHTML = [
+    ["Modus", c.mode],
+    ["n_bins / K", d.n_bins],
+    ["Cluster", c.n_clusters?.toLocaleString("de-DE")],
+    ["Effektiv", fmtNum(c.n_clusters_effective, 2)],
+    ["Entropie", fmtNum(c.entropy, 3)],
+    ["Coverage 90%", `${c.coverage_90?.toLocaleString("de-DE")} Cluster`],
+    ["Coverage 50%", `${c.coverage_50?.toLocaleString("de-DE")} Cluster`],
+    ["Train-Tokens", c.n_train?.toLocaleString("de-DE")],
+  ].map(([k, v]) => `<div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(String(v ?? "–"))}</div>`).join("");
+
+  const tr = m.train || {};
+  const va = m.val || {};
+  $("metricsSummary").innerHTML = [
+    ["Train mean", fmtNum(tr.mean, 4)],
+    ["Train median", fmtNum(tr.median, 4)],
+    ["Train p90", fmtNum(tr.p90, 4)],
+    ["Train p99", fmtNum(tr.p99, 4)],
+    ["Val mean", fmtNum(va.mean, 4)],
+    ["Val median", fmtNum(va.median, 4)],
+    ["Val p90", fmtNum(va.p90, 4)],
+    ["Val p99", fmtNum(va.p99, 4)],
+    ["Coverage train", fmtPct(m.train_coverage_rate)],
+    ["Coverage val", fmtPct(m.val_coverage_rate)],
+  ].map(([k, v]) => `<div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(String(v ?? "–"))}</div>`).join("");
+
+  const kn = d.knn || {};
+  $("metricsHint").textContent = `Gewichte: ${Object.entries(d.weights || {}).map(([k, v]) => `${k}=${fmtNum(v, 2)}`).join(" · ")} · kNN: ${kn.space} ${kn.dims}d, k=${kn.k}, ref=${kn.ref_size}, calib=${kn.calib_size}`;
+
+  const pca = d.pca_explained || [];
+  $("scatterHint").textContent += pca.length ? ` · PC1 ${fmtPct(pca[0])} / PC2 ${fmtPct(pca[1] || 0)}` : "";
+
+  const warnings = [];
+  if (d.stale_metrics) warnings.push("Die Punkt-Metriken stammen noch vom zuletzt berechneten Cluster-Modus. Klicke „Cluster neu berechnen“, damit Punkte und Cluster zusammenpassen.");
+  if (d.mode === "full" && (c.n_clusters || 0) > 0.8 * (d.n_train || 1)) warnings.push(`Full-Space-Grid: ${c.n_clusters?.toLocaleString("de-DE")} Zellen bei ${d.n_train?.toLocaleString("de-DE")} Train-Tokens. Fast jeder Token hat eine eigene Zelle — das ist der Fluch der Dimensionen.`);
+  if (d.mode === "pq" || d.mode === "kmeans") warnings.push("PQ/k-Means nutzen ggf. PCA-Koordinaten und Standardisierung. Details stehen in der Formel-Doku.");
+  if (warnings.length) {
+    $("spaceWarning").innerHTML = warnings.map((w) => `<div>${escapeHtml(w)}</div>`).join("<br>");
+    $("spaceWarning").classList.remove("hidden");
+  } else {
+    $("spaceWarning").classList.add("hidden");
+  }
+
+  const sweep = d.sweep || {};
+  const hint = sweepHint(sweep);
+  $("sweepHint").textContent = hint;
+  $("dimStatsHint").textContent = `${d.dim} Dimensionen · q_low/q_high = ${fmtNum(d.bin_low_q, 1)}% / ${fmtNum(d.bin_high_q, 1)}% · PCA erklärt ${pca.slice(0, 3).map((v) => fmtPct(v)).join(" / ")} der Top-Komponenten.`;
+  $("rawDimX").max = Math.max(0, d.dim - 1);
+  $("rawDimY").max = Math.max(0, d.dim - 1);
+  if (Number($("rawDimX").value) >= d.dim) $("rawDimX").value = 0;
+  if (Number($("rawDimY").value) >= d.dim) $("rawDimY").value = Math.min(1, d.dim - 1);
+}
+
+function sweepHint(sweep) {
+  const pts = sweep.points || [];
+  if (!pts.length) return "";
+  const targets = [16, 32, 64, 128, 256];
+  const parts = [];
+  targets.forEach((t) => {
+    const hit = pts.find((p) => p.n_clusters >= t);
+    if (hit) parts.push(`~${t} Cluster → n_bins ${hit.n_bins}`);
+  });
+  if (!parts.length) return "Kein n_bins in der Sweep-Liste erreicht die Ziel-Clusterzahl; erhöhe n_bins oder nutze PCA/PQ/k-Means.";
+  return `Sweep auf ${pts[0].n_sample?.toLocaleString("de-DE")} Tokens: ${parts.join(" · ")}.`;
+}
+
+function renderSpaceCharts() {
+  if (!S.points || !S.space) return;
+  drawSpaceScatter();
+  drawClusterBars();
+  drawSweepChart();
+  drawDimStatsChart();
+  renderScatterLegend();
+  renderRawScatter();
+}
+
+function pcaLabels() {
+  const pca = S.points?.pca_explained || S.space?.pca_explained || [];
+  return [
+    `PC1${pca[0] != null ? ` (${fmtPct(pca[0])})` : ""}`,
+    `PC2${pca[1] != null ? ` (${fmtPct(pca[1])})` : ""}`,
+  ];
+}
+
+function buildTrajectory() {
+  if (!S.generation) return [];
+  const key = `${S.selection.space}:L${S.selection.layer}`;
+  const traj = [];
+  const n = Math.min(S.step, S.generation.tokens.length);
+  for (let i = 0; i < n; i++) {
+    const t = S.generation.tokens[i];
+    const spec = t.specs?.[key];
+    if (!spec || !spec.pca) continue;
+    traj.push({
+      x: spec.pca[0],
+      y: spec.pca[1],
+      score: spec.score,
+      coverage: spec.coverage,
+      token: t.token,
+      kind: t.kind,
+      step: i,
+      tokenIndex: i,
+      specKey: key,
+    });
+  }
+  return traj;
+}
+
+function drawSpaceScatter() {
+  if (!S.points) return;
+  const pts = S.points;
+  const [xLabel, yLabel] = pcaLabels();
+  const traj = buildTrajectory();
+  drawScatter($("spaceScatter"), {
+    background: pts.background,
+    points: pts.points,
+    viz: pts.viz,
+    bounds: pts.bounds,
+    colorBy: S.selection.colorBy,
+    showVoronoi: S.selection.showVoronoi,
+    showDensity: S.selection.showDensity,
+    trajectory: traj,
+    xLabel,
+    yLabel,
+    onMetricClick: (item) => inspectIndex(item.idx),
+    onTrajectoryClick: (item) => selectGenToken(item.tokenIndex, item.specKey),
+  });
+}
+
+function drawScatter(canvas, opts) {
+  const { ctx, w, h } = setupCanvas(canvas);
+  if (w < 20 || h < 20) return;
+  ctx.clearRect(0, 0, w, h);
+  const pad = { l: 58, r: 18, t: 18, b: 46 };
+  const bg = opts.background || { x: [], y: [], split: [] };
+  const pts = opts.points || [];
+  const traj = opts.trajectory || [];
+  const viz = opts.viz || null;
+  let xmin = Infinity, xmax = -Infinity, ymin = Infinity, ymax = -Infinity;
+  const addX = (v) => { if (Number.isFinite(v)) { xmin = Math.min(xmin, v); xmax = Math.max(xmax, v); } };
+  const addY = (v) => { if (Number.isFinite(v)) { ymin = Math.min(ymin, v); ymax = Math.max(ymax, v); } };
+  (bg.x || []).forEach(addX);
+  (bg.y || []).forEach(addY);
+  pts.forEach((p) => { addX(p.x); addY(p.y); });
+  traj.forEach((p) => { addX(p.x); addY(p.y); });
+  if (viz && viz.low && viz.high) {
+    addX(viz.low[0]); addX(viz.high[0]);
+    addY(viz.low[1]); addY(viz.high[1]);
+  }
+  if (!Number.isFinite(xmin) || !Number.isFinite(ymin)) {
+    xmin = -1; xmax = 1; ymin = -1; ymax = 1;
+  }
+  if (opts.bounds) {
+    xmin = opts.bounds.x[0]; xmax = opts.bounds.x[1];
+    ymin = opts.bounds.y[0]; ymax = opts.bounds.y[1];
+  }
+  const dx = xmax - xmin || 1;
+  const dy = ymax - ymin || 1;
+  xmin -= dx * 0.05; xmax += dx * 0.05;
+  ymin -= dy * 0.05; ymax += dy * 0.05;
+  const mapX = (v) => pad.l + (v - xmin) / (xmax - xmin) * (w - pad.l - pad.r);
+  const mapY = (v) => h - pad.b - (v - ymin) / (ymax - ymin) * (h - pad.t - pad.b);
+  const invX = (px) => xmin + (px - pad.l) / (w - pad.l - pad.r) * (xmax - xmin);
+  const invY = (py) => ymin + (h - pad.b - py) / (h - pad.t - pad.b) * (ymax - ymin);
+
+  ctx.fillStyle = "#080d13";
+  ctx.fillRect(0, 0, w, h);
+  ctx.strokeStyle = "rgba(42,54,68,0.75)";
+  ctx.lineWidth = 1;
+  ctx.font = "10px ui-monospace, monospace";
+  ctx.fillStyle = "#92a2b5";
+  const nx = 5, ny = 5;
+  for (let i = 0; i <= nx; i++) {
+    const x = pad.l + (w - pad.l - pad.r) * i / nx;
+    ctx.beginPath(); ctx.moveTo(x, pad.t); ctx.lineTo(x, h - pad.b); ctx.stroke();
+    const val = xmin + (xmax - xmin) * i / nx;
+    ctx.textAlign = "center";
+    ctx.fillText(fmtNum(val, 2), x, h - pad.b + 14);
+  }
+  for (let i = 0; i <= ny; i++) {
+    const y = pad.t + (h - pad.t - pad.b) * i / ny;
+    ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(w - pad.r, y); ctx.stroke();
+    const val = ymax - (ymax - ymin) * i / ny;
+    ctx.textAlign = "right";
+    ctx.fillText(fmtNum(val, 2), pad.l - 6, y + 3);
+  }
+  ctx.strokeStyle = "rgba(58,74,92,0.9)";
+  ctx.strokeRect(pad.l, pad.t, w - pad.l - pad.r, h - pad.t - pad.b);
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(pad.l, pad.t, w - pad.l - pad.r, h - pad.t - pad.b);
+  ctx.clip();
+
+  if (opts.showDensity && viz && viz.density) {
+    const dens = viz.density;
+    const counts = dens.counts || [];
+    let maxC = 1;
+    counts.forEach((row) => row.forEach((v) => { maxC = Math.max(maxC, v); }));
+    const xe = dens.x_edges || [];
+    const ye = dens.y_edges || [];
+    for (let i = 0; i < counts.length; i++) {
+      for (let j = 0; j < counts[i].length; j++) {
+        const c = counts[i][j];
+        if (!c) continue;
+        const x0 = mapX(xe[i]), x1 = mapX(xe[i + 1]);
+        const y0 = mapY(ye[j + 1]), y1 = mapY(ye[j]);
+        const a = 0.035 + 0.22 * (c / maxC);
+        ctx.fillStyle = `rgba(96,165,250,${a})`;
+        ctx.fillRect(x0, y0, Math.max(0.5, x1 - x0), Math.max(0.5, y1 - y0));
+      }
+    }
+  }
+
+  if (opts.showVoronoi && viz && viz.cells && viz.cells.length) {
+    const cells = viz.cells;
+    const step = Math.max(4, Math.floor((w - pad.l - pad.r) / 170));
+    for (let px = pad.l; px < w - pad.r; px += step) {
+      for (let py = pad.t; py < h - pad.b; py += step) {
+        const x = invX(px + step / 2);
+        const y = invY(py + step / 2);
+        let best = -1;
+        let bestD = Infinity;
+        for (let i = 0; i < cells.length; i++) {
+          const c = cells[i].center;
+          if (!c || c.length < 2) continue;
+          const ddx = x - c[0], ddy = y - c[1];
+          const d = ddx * ddx + ddy * ddy;
+          if (d < bestD) { bestD = d; best = i; }
+        }
+        if (best >= 0) {
+          ctx.fillStyle = catColor(cells[best].key, 0.055);
+          ctx.fillRect(px, py, step, step);
+        }
+      }
+    }
+    ctx.strokeStyle = "rgba(255,255,255,0.18)";
+    cells.forEach((c) => {
+      if (!c.center || c.center.length < 2) return;
+      const x = mapX(c.center[0]), y = mapY(c.center[1]);
+      ctx.beginPath();
+      ctx.moveTo(x - 2, y); ctx.lineTo(x + 2, y);
+      ctx.moveTo(x, y - 2); ctx.lineTo(x, y + 2);
+      ctx.stroke();
+    });
+  }
+
+  const bgSplit = bg.split || [];
+  for (let i = 0; i < (bg.x || []).length; i++) {
+    const x = mapX(bg.x[i]), y = mapY(bg.y[i]);
+    const sp = bgSplit[i] === 1 ? 1 : 0;
+    ctx.fillStyle = sp ? "rgba(251,191,36,0.30)" : "rgba(96,165,250,0.26)";
+    ctx.fillRect(x - 1, y - 1, 2.2, 2.2);
+  }
+
+  const plotPoints = [];
+  const colorBy = opts.colorBy || "split";
+  pts.forEach((p) => {
+    let color = scoreColor(p.score);
+    if (colorBy === "split") color = p.split === 1 ? "#fbbf24" : "#60a5fa";
+    else if (colorBy === "coverage") color = p.coverage ? "#34d399" : "#fb7185";
+    else if (colorBy === "cluster") color = catColor(p.cluster_id ?? 0);
+    else if (colorBy === "p_global") color = globalColor(p.p_global ?? 0);
+    else if (colorBy === "score") color = scoreColor(p.score ?? 0);
+    const x = mapX(p.x), y = mapY(p.y);
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(x, y, 3, 0, Math.PI * 2);
+    ctx.fill();
+    plotPoints.push({ px: x, py: y, item: p, kind: "metric" });
+  });
+
+  if (traj.length) {
+    ctx.strokeStyle = "rgba(255,255,255,0.55)";
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    traj.forEach((p, i) => {
+      const x = mapX(p.x), y = mapY(p.y);
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+    traj.forEach((p) => {
+      const x = mapX(p.x), y = mapY(p.y);
+      ctx.fillStyle = scoreColor(p.score ?? 0);
+      ctx.strokeStyle = "#0b0f14";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(x, y, 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      plotPoints.push({ px: x, py: y, item: p, kind: "trajectory" });
+    });
+  }
+
+  ctx.restore();
+
+  ctx.fillStyle = "#c7d3e2";
+  ctx.font = "11px ui-sans-serif, system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.fillText(opts.xLabel || "x", pad.l + (w - pad.l - pad.r) / 2, h - 8);
+  ctx.save();
+  ctx.translate(14, pad.t + (h - pad.t - pad.b) / 2);
+  ctx.rotate(-Math.PI / 2);
+  ctx.fillText(opts.yLabel || "y", 0, 0);
+  ctx.restore();
+
+  if (!pts.length && !traj.length && !(bg.x || []).length) {
+    ctx.fillStyle = "#92a2b5";
+    ctx.font = "13px ui-sans-serif, system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("Keine Punkte geladen.", pad.l + (w - pad.l - pad.r) / 2, pad.t + (h - pad.t - pad.b) / 2);
+  }
+
+  canvas._plot = { points: plotPoints, mapX, mapY, invX, invY };
+  attachScatterInteractions(canvas, opts);
+}
+
+function attachScatterInteractions(canvas, opts) {
+  const tip = $("tooltip");
+  canvas.onmousemove = (ev) => {
+    const plot = canvas._plot;
+    if (!plot) return;
+    const r = canvas.getBoundingClientRect();
+    const mx = ev.clientX - r.left;
+    const my = ev.clientY - r.top;
+    let best = null;
+    let bestD = 12 * 12;
+    for (const p of plot.points) {
+      const d = (p.px - mx) ** 2 + (p.py - my) ** 2;
+      if (d < bestD) { bestD = d; best = p; }
+    }
+    if (!best) {
+      tip.classList.add("hidden");
+      canvas.style.cursor = "crosshair";
+      return;
+    }
+    canvas.style.cursor = "pointer";
+    const item = best.item;
+    let html = "";
+    if (best.kind === "trajectory") {
+      html = `
+        <div><strong>${escapeHtml(item.token || "")}</strong> <span class="muted">(${item.kind})</span></div>
+        <div class="mono">step ${item.step} · score ${fmtNum(item.score)}</div>
+        <div class="mono">coverage ${item.coverage ? "ja" : "nein"}</div>
+      `;
+    } else {
+      html = `
+        <div><strong>${escapeHtml(item.token || "")}</strong> <span class="muted">#${item.idx}</span></div>
+        <div class="mono">${item.split === 1 ? "val" : "train"} · score ${fmtNum(item.score)}</div>
+        <div class="mono">cluster ${item.cluster_id ?? "–"} · coverage ${item.coverage ? "ja" : "nein"}</div>
+        <div class="mono">p_cell ${fmtNum(item.p_cell)} · p_global ${fmtNum(item.p_global)} · p_knn ${fmtNum(item.p_knn)}</div>
+      `;
+    }
+    tip.innerHTML = html;
+    tip.style.left = `${ev.clientX + 14}px`;
+    tip.style.top = `${ev.clientY + 14}px`;
+    tip.classList.remove("hidden");
+  };
+  canvas.onmouseleave = () => {
+    tip.classList.add("hidden");
+    canvas.style.cursor = "crosshair";
+  };
+  canvas.onclick = (ev) => {
+    const plot = canvas._plot;
+    if (!plot) return;
+    const r = canvas.getBoundingClientRect();
+    const mx = ev.clientX - r.left;
+    const my = ev.clientY - r.top;
+    let best = null;
+    let bestD = 12 * 12;
+    for (const p of plot.points) {
+      const d = (p.px - mx) ** 2 + (p.py - my) ** 2;
+      if (d < bestD) { bestD = d; best = p; }
+    }
+    if (!best) return;
+    if (best.kind === "trajectory" && opts.onTrajectoryClick) opts.onTrajectoryClick(best.item);
+    else if (best.kind === "metric" && opts.onMetricClick && best.item.idx != null) opts.onMetricClick(best.item);
+  };
+}
+
+function setupCanvas(canvas) {
+  const rect = canvas.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.max(1, rect.width);
+  const h = Math.max(1, rect.height);
+  canvas.width = Math.floor(w * dpr);
+  canvas.height = Math.floor(h * dpr);
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return { ctx, w, h };
+}
+
+function scoreColor(v) {
+  v = clamp(Number(v) || 0, 0, 1);
+  const hue = 140 - 140 * v;
+  return `hsl(${hue} 82% 56%)`;
+}
+
+function globalColor(v) {
+  v = clamp(Number(v) || 0, 0, 1);
+  const hue = 210 - 190 * v;
+  return `hsl(${hue} 78% 58%)`;
+}
+
+function catColor(seed, alpha = 1) {
+  const n = Number(seed) || 0;
+  const hue = Math.abs((n * 47 + 13) % 360);
+  return `hsla(${hue} 68% 58% / ${alpha})`;
+}
+
+function drawLossChart(entries) {
+  const series = [];
+  if (entries.length) {
+    series.push({ name: "train", color: "#60a5fa", points: entries.map((e) => [e.step, e.train_loss]) });
+    if (entries.some((e) => e.val_loss != null)) {
+      series.push({ name: "val", color: "#fbbf24", points: entries.map((e) => [e.step, e.val_loss]) });
+    }
+  }
+  drawLineChart($("lossChart"), series, { xLabel: "step", yLabel: "loss", empty: "Noch kein Training." });
+}
+
+function drawLineChart(canvas, series, opts = {}) {
+  const { ctx, w, h } = setupCanvas(canvas);
+  if (w < 20 || h < 20) return;
+  ctx.clearRect(0, 0, w, h);
+  const pad = { l: 54, r: 16, t: 16, b: 38 };
+  const good = (series || []).map((s) => ({
+    ...s,
+    points: (s.points || []).filter((p) => Number.isFinite(p[0]) && Number.isFinite(p[1])),
+  })).filter((s) => s.points.length);
+  if (!good.length) {
+    ctx.fillStyle = "#92a2b5";
+    ctx.font = "13px ui-sans-serif, system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(opts.empty || "Keine Daten.", w / 2, h / 2);
+    return;
+  }
+  let xmin = Infinity, xmax = -Infinity, ymin = Infinity, ymax = -Infinity;
+  good.forEach((s) => s.points.forEach(([x, y]) => {
+    xmin = Math.min(xmin, x); xmax = Math.max(xmax, x);
+    ymin = Math.min(ymin, y); ymax = Math.max(ymax, y);
+  }));
+  if (opts.logY) {
+    ymin = Math.log10(Math.max(1e-6, ymin));
+    ymax = Math.log10(Math.max(1e-6, ymax));
+  }
+  if (!Number.isFinite(xmin)) return;
+  const dx = xmax - xmin || 1, dy = ymax - ymin || 1;
+  xmin -= dx * 0.03; xmax += dx * 0.03;
+  ymin -= dy * 0.06; ymax += dy * 0.06;
+  const mapX = (v) => pad.l + (v - xmin) / (xmax - xmin) * (w - pad.l - pad.r);
+  const mapY = (v) => {
+    const yv = opts.logY ? Math.log10(Math.max(1e-6, v)) : v;
+    return h - pad.b - (yv - ymin) / (ymax - ymin) * (h - pad.t - pad.b);
+  };
+  ctx.strokeStyle = "rgba(42,54,68,0.8)";
+  ctx.lineWidth = 1;
+  ctx.font = "10px ui-monospace, monospace";
+  ctx.fillStyle = "#92a2b5";
+  for (let i = 0; i <= 4; i++) {
+    const x = pad.l + (w - pad.l - pad.r) * i / 4;
+    ctx.beginPath(); ctx.moveTo(x, pad.t); ctx.lineTo(x, h - pad.b); ctx.stroke();
+    ctx.textAlign = "center";
+    ctx.fillText(fmtNum(xmin + (xmax - xmin) * i / 4, 1), x, h - pad.b + 14);
+    const y = pad.t + (h - pad.t - pad.b) * i / 4;
+    ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(w - pad.r, y); ctx.stroke();
+    const val = ymax - (ymax - ymin) * i / 4;
+    ctx.textAlign = "right";
+    ctx.fillText(fmtNum(opts.logY ? 10 ** val : val, 2), pad.l - 6, y + 3);
+  }
+  ctx.strokeStyle = "rgba(58,74,92,0.9)";
+  ctx.strokeRect(pad.l, pad.t, w - pad.l - pad.r, h - pad.t - pad.b);
+  good.forEach((s) => {
+    ctx.strokeStyle = s.color;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    s.points.forEach(([x, y], i) => {
+      const px = mapX(x), py = mapY(y);
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    });
+    ctx.stroke();
+    if (s.points.length <= 120) {
+      ctx.fillStyle = s.color;
+      s.points.forEach(([x, y]) => {
+        ctx.beginPath();
+        ctx.arc(mapX(x), mapY(y), 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      });
+    }
+  });
+  let lx = pad.l + 8;
+  const ly = pad.t + 12;
+  ctx.font = "11px ui-sans-serif, system-ui, sans-serif";
+  ctx.textAlign = "left";
+  good.forEach((s) => {
+    ctx.fillStyle = s.color;
+    ctx.fillRect(lx, ly - 8, 9, 3);
+    ctx.fillStyle = "#c7d3e2";
+    ctx.fillText(s.name, lx + 14, ly - 2);
+    lx += 22 + ctx.measureText(s.name).width;
+  });
+  ctx.fillStyle = "#c7d3e2";
+  ctx.textAlign = "center";
+  ctx.fillText(opts.xLabel || "x", pad.l + (w - pad.l - pad.r) / 2, h - 8);
+  ctx.save();
+  ctx.translate(14, pad.t + (h - pad.t - pad.b) / 2);
+  ctx.rotate(-Math.PI / 2);
+  ctx.fillText(opts.yLabel || "y", 0, 0);
+  ctx.restore();
+}
+
+function drawClusterBars() {
+  if (!S.space) return;
+  const c = S.space.cluster || {};
+  const top = c.top_clusters || [];
+  const items = top.slice(0, 20).map((x) => ({
+    label: `#${x.cluster_id}`,
+    value: x.count,
+    sub: fmtPct(x.fraction),
+    color: catColor(x.cluster_id),
+  }));
+  drawBarChart($("clusterBars"), items, { empty: "Keine Cluster." });
+}
+
+function drawBarChart(canvas, items, opts = {}) {
+  const { ctx, w, h } = setupCanvas(canvas);
+  if (w < 20 || h < 20) return;
+  ctx.clearRect(0, 0, w, h);
+  if (!items.length) {
+    ctx.fillStyle = "#92a2b5";
+    ctx.font = "12px ui-sans-serif, system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(opts.empty || "Keine Daten.", w / 2, h / 2);
+    return;
+  }
+  const pad = { l: 64, r: 42, t: 10, b: 10 };
+  const max = Math.max(...items.map((i) => i.value), 1);
+  const bh = (h - pad.t - pad.b) / items.length;
+  ctx.font = "10px ui-monospace, monospace";
+  items.forEach((it, i) => {
+    const y = pad.t + i * bh;
+    const bw = (w - pad.l - pad.r) * (it.value / max);
+    ctx.fillStyle = it.color;
+    ctx.globalAlpha = 0.85;
+    ctx.fillRect(pad.l, y + bh * 0.18, bw, bh * 0.64);
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = "#c7d3e2";
+    ctx.textAlign = "right";
+    ctx.fillText(it.label, pad.l - 6, y + bh * 0.62);
+    ctx.textAlign = "left";
+    ctx.fillText(`${it.value.toLocaleString("de-DE")}`, pad.l + bw + 6, y + bh * 0.62);
+    if (it.sub) {
+      ctx.fillStyle = "#92a2b5";
+      ctx.fillText(it.sub, pad.l + bw + 6 + 36, y + bh * 0.62);
+    }
+  });
+}
+
+function drawSweepChart() {
+  if (!S.space) return;
+  const sweep = S.space.sweep || {};
+  const pts = sweep.points || [];
+  const series = [];
+  if (pts.length) {
+    series.push({ name: "n_clusters", color: "#6ee7b7", points: pts.map((p) => [p.n_bins, p.n_clusters]) });
+    series.push({ name: "effektiv", color: "#60a5fa", points: pts.map((p) => [p.n_bins, p.effective_clusters]) });
+  }
+  drawLineChart($("sweepChart"), series, {
+    xLabel: "n_bins",
+    yLabel: "Cluster (log)",
+    logY: true,
+    empty: "Kein Sweep verfügbar.",
+  });
+}
+
+function drawDimStatsChart() {
+  if (!S.space) return;
+  const ds = S.space.dim_stats || {};
+  const std = ds.std || [];
+  const d = std.length;
+  if (!d) return;
+  const { ctx, w, h } = setupCanvas($("dimStatsChart"));
+  if (w < 20 || h < 20) return;
+  ctx.clearRect(0, 0, w, h);
+  const pad = { l: 44, r: 12, t: 14, b: 30 };
+  const order = std.map((v, i) => [v, i]).sort((a, b) => b[0] - a[0]);
+  const dims = order.slice(0, Math.min(64, d)).map((x) => x[1]).sort((a, b) => a - b);
+  const z = (i, v) => {
+    const m = ds.mean?.[i] ?? 0;
+    const s = std[i] || 1;
+    return clamp((v - m) / s, -6, 6);
+  };
+  const values = [];
+  dims.forEach((i) => {
+    values.push(z(i, ds.min[i]), z(i, ds.max[i]), z(i, ds.q_low[i]), z(i, ds.q_high[i]));
+  });
+  let ymin = Math.min(...values, -1);
+  let ymax = Math.max(...values, 1);
+  const dy = ymax - ymin || 1;
+  ymin -= dy * 0.05; ymax += dy * 0.05;
+  const mapX = (j) => pad.l + (w - pad.l - pad.r) * (dims.length === 1 ? 0.5 : j / (dims.length - 1));
+  const mapY = (v) => h - pad.b - (v - ymin) / (ymax - ymin) * (h - pad.t - pad.b);
+  ctx.strokeStyle = "rgba(42,54,68,0.8)";
+  ctx.lineWidth = 1;
+  ctx.font = "10px ui-monospace, monospace";
+  ctx.fillStyle = "#92a2b5";
+  for (let i = 0; i <= 4; i++) {
+    const y = pad.t + (h - pad.t - pad.b) * i / 4;
+    ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(w - pad.r, y); ctx.stroke();
+    const val = ymax - (ymax - ymin) * i / 4;
+    ctx.textAlign = "right";
+    ctx.fillText(val.toFixed(1), pad.l - 5, y + 3);
+  }
+  ctx.strokeStyle = "rgba(110,231,183,0.35)";
+  ctx.beginPath(); ctx.moveTo(pad.l, mapY(0)); ctx.lineTo(w - pad.r, mapY(0)); ctx.stroke();
+  dims.forEach((i, j) => {
+    const x = mapX(j);
+    const selected = i === Number($("rawDimX").value) || i === Number($("rawDimY").value);
+    ctx.strokeStyle = selected ? "#fb7185" : "rgba(146,162,181,0.65)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x, mapY(z(i, ds.min[i])));
+    ctx.lineTo(x, mapY(z(i, ds.max[i])));
+    ctx.stroke();
+    ctx.strokeStyle = selected ? "#fbbf24" : "#6ee7b7";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(x, mapY(z(i, ds.q_low[i])));
+    ctx.lineTo(x, mapY(z(i, ds.q_high[i])));
+    ctx.stroke();
+    ctx.fillStyle = "#e7edf5";
+    ctx.beginPath();
+    ctx.arc(x, mapY(0), 1.8, 0, Math.PI * 2);
+    ctx.fill();
+  });
+  ctx.fillStyle = "#c7d3e2";
+  ctx.font = "10px ui-monospace, monospace";
+  ctx.textAlign = "center";
+  const stepLabel = Math.max(1, Math.floor(dims.length / 8));
+  dims.forEach((i, j) => {
+    if (j % stepLabel === 0 || j === dims.length - 1) {
+      ctx.fillText(String(i), mapX(j), h - 10);
+    }
+  });
+  ctx.fillStyle = "#92a2b5";
+  ctx.font = "11px ui-sans-serif, system-ui, sans-serif";
+  ctx.fillText("Dimension (z-skaliert, Top-Varianz)", pad.l + (w - pad.l - pad.r) / 2, h - 1);
+}
+
+async function loadRawPoints() {
+  if (!S.space) return;
+  updateSelectionFromControls();
+  const req = ++S.rawReq;
+  const sel = S.selection;
+  const dx = Number($("rawDimX").value) || 0;
+  const dy = Number($("rawDimY").value) || 0;
+  try {
+    const data = await api(`/api/space/raw_points?space=${encodeURIComponent(sel.space)}&layer=${sel.layer}&dim_x=${dx}&dim_y=${dy}&sample=${sel.sample}`);
+    if (req !== S.rawReq) return;
+    S.rawPoints = data;
+    renderRawScatter();
+  } catch (err) {
+    toast(`Rohdimensionen laden fehlgeschlagen: ${err.message || err}`, "error");
+  }
+}
+
+function renderRawScatter() {
+  if (!S.rawPoints) return;
+  const r = S.rawPoints;
+  drawScatter($("rawScatter"), {
+    background: r.background,
+    points: r.points,
+    viz: null,
+    bounds: r.bounds,
+    colorBy: S.selection.colorBy === "coverage" || S.selection.colorBy === "cluster" ? "split" : S.selection.colorBy,
+    showVoronoi: false,
+    showDensity: false,
+    trajectory: [],
+    xLabel: `Dim ${r.dim_x}`,
+    yLabel: `Dim ${r.dim_y}`,
+    onMetricClick: (item) => inspectIndex(item.idx),
+  });
+}
+
+function renderScatterLegend() {
+  const colorBy = S.selection.colorBy;
+  const items = [];
+  if (colorBy === "split") {
+    items.push(["Train", "#60a5fa"], ["Val", "#fbbf24"], ["Query", "#c084fc"]);
+  } else if (colorBy === "score") {
+    items.push(["0 niedrig", scoreColor(0)], ["0.5", scoreColor(0.5)], ["1 hoch", scoreColor(1)]);
+  } else if (colorBy === "coverage") {
+    items.push(["abgedeckt", "#34d399"], ["nicht abgedeckt", "#fb7185"]);
+  } else if (colorBy === "p_global") {
+    items.push(["zentral", globalColor(0)], ["Rand", globalColor(1)]);
+  } else {
+    items.push(["Cluster-ID", "linear-gradient(90deg,#6ee7b7,#60a5fa,#c084fc)"]);
+  }
+  items.push(["Voronoi-Zentren", "rgba(255,255,255,0.45)"]);
+  if (S.generation) items.push(["Generierungs-Trajektorie", "rgba(255,255,255,0.7)"]);
+  $("scatterLegend").innerHTML = items.map(([label, color]) => `
+    <span class="item"><span class="swatch" style="background:${color}"></span>${escapeHtml(label)}</span>
+  `).join("");
+}
+
+async function inspectIndex(idx) {
+  const sel = S.selection;
+  try {
+    const data = await api(`/api/token?space=${encodeURIComponent(sel.space)}&layer=${sel.layer}&index=${idx}&mode=${encodeURIComponent(sel.mode)}&n_bins=${sel.n_bins}`);
+    S.selectedToken = data;
+    renderTokenInspector(data, $("tokenInspector"));
+  } catch (err) {
+    toast(`Inspector fehlgeschlagen: ${err.message || err}`, "error");
+  }
+}
+
+function renderTokenInspector(data, target) {
+  const s = data.score || {};
+  const cfg = data.config || {};
+  const w = cfg.metrics?.weights || {};
+  const cov = s.coverage ? 1 : 0;
+  const covTerm = 1 - cov;
+  const terms = [];
+  const denParts = [];
+  const push = (name, value) => {
+    if (value == null || Number.isNaN(value)) return;
+    const ww = Number(w[name] ?? 0);
+    if (ww <= 0) return;
+    terms.push(`${texNum(ww, 2)}\\cdot ${texNum(value)}`);
+    denParts.push(texNum(ww, 2));
+  };
+  push("coverage", covTerm);
+  push("cell", s.p_cell);
+  push("knn", s.p_knn);
+  push("global", s.p_global);
+  push("range", s.range_fraction);
+  const den = denParts.length ? denParts.join(" + ") : "1";
+  const formula = `S \\approx \\frac{${terms.join(" + ") || "0"}}{${den}} \\approx ${texNum(s.score)}`;
+
+  target.innerHTML = `
+    <div class="score-label">Token</div>
+    <div class="token-big">${escapeHtml(data.token)}</div>
+    <div class="hint">id ${data.token_id} · idx ${data.index} · ${data.split === 1 ? "val" : "train"} · ${data.space} L${data.layer}</div>
+    <hr>
+    <div class="score-label">Composite-Novelty</div>
+    <div class="score-big" style="color:${scoreColor(s.score)}">${fmtNum(s.score, 4)}</div>
+    <div class="hint">${s.coverage ? "Zelle war im Training belegt." : "Zelle war im Training NICHT belegt."} · Cluster ${s.cluster_id} · ${s.cell_count} Tokens in der Zelle</div>
+    <hr>
+    <div class="kv">
+      <div class="k">p_cell</div><div class="v">${fmtNum(s.p_cell)}</div>
+      <div class="k">p_global</div><div class="v">${fmtNum(s.p_global)}</div>
+      <div class="k">p_knn</div><div class="v">${fmtNum(s.p_knn)}</div>
+      <div class="k">range_fraction</div><div class="v">${fmtNum(s.range_fraction)}</div>
+      <div class="k">d_global</div><div class="v">${fmtNum(s.d_global)}</div>
+      <div class="k">d_knn</div><div class="v">${fmtNum(s.d_knn)}</div>
+      <div class="k">dist_cell</div><div class="v">${fmtNum(s.dist_cell)}</div>
+      <div class="k">Cluster-Modus</div><div class="v">${escapeHtml(s.cluster_mode)} · n=${s.cluster_n_bins} · ${s.cluster_n_clusters} Cluster</div>
+      <div class="k">PCA</div><div class="v">${(data.pca || []).map((v) => fmtNum(v)).join(", ")}</div>
+    </div>
+  `;
+  target.appendChild(mathBlock(formula));
+  if ((data.values || []).length && data.dim_stats) {
+    const n = Number(data.n_bins) || 0;
+    if (n > 1) {
+      const x0 = data.values[0];
+      const lo = data.dim_stats.q_low?.[0];
+      const hi = data.dim_stats.q_high?.[0];
+      if (lo != null && hi != null && hi > lo) {
+        const u = clamp((x0 - lo) / (hi - lo), 0, 1);
+        const b = Math.min(n - 1, Math.floor(n * u));
+        const tex = `\\tilde{x}_0 = \\operatorname{clip}\\!\\left(\\frac{${texNum(x0)}-${texNum(lo)}}{${texNum(hi)}-${texNum(lo)}},\,0,\,1\\right)=${texNum(u)}, \\quad b_0=\\min(${n - 1},\\lfloor ${n}\\cdot ${texNum(u)}\\rfloor)=${b}`;
+        target.appendChild(mathBlock(tex));
+      }
+    }
+  }
+  const rows = (data.values || []).slice(0, 8).map((v, i) => `
+    <tr>
+      <td class="num">${i}</td>
+      <td class="num">${fmtNum(v)}</td>
+      <td class="num">${fmtNum(data.dim_stats.mean?.[i])}</td>
+      <td class="num">${fmtNum(data.dim_stats.std?.[i])}</td>
+      <td class="num">${fmtNum(data.dim_stats.q_low?.[i])}</td>
+      <td class="num">${fmtNum(data.dim_stats.q_high?.[i])}</td>
+    </tr>`).join("");
+  if (rows) {
+    const div = document.createElement("div");
+    div.className = "table-wrap";
+    div.innerHTML = `
+      <table class="data-table">
+        <thead><tr><th>dim</th><th>x</th><th>mean</th><th>std</th><th>q_low</th><th>q_high</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>`;
+    target.appendChild(div);
+  }
+}
+
+async function runGeneration(evaluateOnly) {
+  stopPlay();
+  const btn = evaluateOnly ? $("btnEvaluate") : $("btnGenerate");
+  const spinner = $("genSpinner");
+  btn.disabled = true;
+  spinner.classList.remove("hidden");
+  $("genOutput").textContent = "läuft ...";
+  try {
+    const body = {
+      prompt: $("genPrompt").value,
+      max_tokens: Number($("genMax").value) || 0,
+      temperature: Number($("genTemp").value),
+      top_k: Number($("genTopK").value) || 40,
+      seed: Number($("genSeed").value) || 42,
+      evaluate_only: evaluateOnly,
+    };
+    const res = await api("/api/generate", { method: "POST", body: JSON.stringify(body) });
+    S.generation = res;
+    S.step = res.tokens.length;
+    S.selectedGen = null;
+    $("genStopBadge").textContent = res.stop_reason || "";
+    renderGeneration();
+    await renderGenerationCharts();
+    if (S.lastTab === "space" && S.points) renderSpaceCharts();
+  } catch (err) {
+    $("genOutput").textContent = String(err.message || err);
+    toast(`Generierung fehlgeschlagen: ${err.message || err}`, "error");
+  } finally {
+    btn.disabled = false;
+    spinner.classList.add("hidden");
+  }
+}
+
+function renderGeneration() {
+  if (!S.generation) return;
+  const g = S.generation;
+  $("genStepSlider").max = g.tokens.length;
+  $("genStepSlider").value = S.step;
+  $("genStepLabel").textContent = `${S.step} / ${g.tokens.length}`;
+  $("genStopBadge").textContent = g.stop_reason || "";
+
+  const out = [];
+  g.tokens.slice(0, S.step).forEach((t, i) => {
+    const disp = t.display ?? t.token;
+    const cls = [
+      "tok",
+      t.kind,
+      t.aggregate?.max >= 0.65 ? "unsure" : "",
+      i === S.step - 1 ? "current" : "",
+      disp ? "" : "empty",
+    ].filter(Boolean).join(" ");
+    out.push(`<span class="${cls}" data-index="${i}">${escapeHtml(disp)}</span>`);
+  });
+  $("genOutput").innerHTML = out.join("") || `<span class="hint">Noch keine Tokens.</span>`;
+  $$("#genOutput .tok").forEach((el) => {
+    el.addEventListener("click", () => selectGenToken(Number(el.dataset.index)));
+  });
+
+  const o = g.overall || {};
+  $("genOverall").innerHTML = [
+    ["Stop", g.stop_reason],
+    ["Tokens", g.tokens.length],
+    ["Score mean", fmtNum(o.score_mean, 4)],
+    ["Score max", fmtNum(o.score_max, 4)],
+    ["unsichere Tokens", o.uncertain_tokens],
+    ["Prompt", g.prompt_text],
+    ["Generiert", g.generated_text],
+  ].map(([k, v]) => `<div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(String(v ?? "–"))}</div>`).join("");
+
+  renderGenTable();
+  renderGenFormula();
+}
+
+async function renderGenerationCharts() {
+  if (!S.generation) return;
+  renderGenHeatmap();
+  await renderGenScatter();
+}
+
+function renderGenHeatmap() {
+  const g = S.generation;
+  if (!g || !g.tokens.length) return;
+  const rows = g.tokens.slice(0, S.step);
+  const cols = Object.keys(g.tokens[0].specs || {});
+  if (!rows.length || !cols.length) {
+    const c = $("genHeatmap");
+    const ctx = c.getContext("2d");
+    ctx.clearRect(0, 0, c.width, c.height);
+    return;
+  }
+  const values = rows.map((t) => cols.map((k) => t.specs[k]?.score ?? null));
+  drawHeatmap($("genHeatmap"), rows.map((t) => t.token), cols, values, {
+    onClick: (row, colKey) => selectGenToken(row, colKey),
+    title: "Score",
+  });
+}
+
+function drawHeatmap(canvas, rowLabels, colLabels, values, opts = {}) {
+  const { ctx, w, h } = setupCanvas(canvas);
+  if (w < 20 || h < 20) return;
+  ctx.clearRect(0, 0, w, h);
+  const left = 78, top = 34, right = 10, bottom = 8;
+  const rows = values.length;
+  const cols = colLabels.length;
+  if (!rows || !cols) return;
+  const cw = (w - left - right) / cols;
+  const ch = (h - top - bottom) / rows;
+  ctx.font = "9px ui-monospace, monospace";
+  ctx.fillStyle = "#92a2b5";
+  ctx.textAlign = "center";
+  colLabels.forEach((c, j) => {
+    ctx.save();
+    ctx.translate(left + cw * (j + 0.5), top - 10);
+    ctx.rotate(-0.55);
+    ctx.fillText(shortSpec(c), 0, 0);
+    ctx.restore();
+  });
+  const labelEvery = Math.max(1, Math.floor(rows / Math.max(1, Math.floor((h - top - bottom) / 11))));
+  rowLabels.forEach((r, i) => {
+    if (i % labelEvery !== 0) return;
+    ctx.fillStyle = "#92a2b5";
+    ctx.textAlign = "right";
+    const txt = String(r ?? "");
+    ctx.fillText(txt.length > 12 ? txt.slice(0, 12) + "…" : txt, left - 6, top + ch * (i + 0.62));
+  });
+  values.forEach((row, i) => {
+    row.forEach((v, j) => {
+      const x = left + j * cw;
+      const y = top + i * ch;
+      if (v == null || Number.isNaN(v)) {
+        ctx.fillStyle = "rgba(255,255,255,0.035)";
+      } else {
+        ctx.fillStyle = scoreColor(v);
+      }
+      ctx.fillRect(x + 0.5, y + 0.5, Math.max(0.5, cw - 1), Math.max(0.5, ch - 1));
+    });
+  });
+  ctx.strokeStyle = "rgba(42,54,68,0.85)";
+  ctx.strokeRect(left, top, w - left - right, h - top - bottom);
+  canvas._heatmap = { rows, cols, cw, ch, left, top, values };
+  canvas.onmousemove = (ev) => {
+    const hm = canvas._heatmap;
+    if (!hm) return;
+    const r = canvas.getBoundingClientRect();
+    const mx = ev.clientX - r.left;
+    const my = ev.clientY - r.top;
+    const j = Math.floor((mx - hm.left) / hm.cw);
+    const i = Math.floor((my - hm.top) / hm.ch);
+    if (i < 0 || j < 0 || i >= hm.rows || j >= hm.cols) {
+      $("tooltip").classList.add("hidden");
+      return;
+    }
+    const val = hm.values[i]?.[j];
+    const tip = $("tooltip");
+    tip.innerHTML = `<div><strong>${escapeHtml(rowLabels[i] ?? "")}</strong></div><div class="mono">${escapeHtml(colLabels[j])} · ${fmtNum(val)}</div>`;
+    tip.style.left = `${ev.clientX + 14}px`;
+    tip.style.top = `${ev.clientY + 14}px`;
+    tip.classList.remove("hidden");
+    canvas.style.cursor = "pointer";
+  };
+  canvas.onmouseleave = () => {
+    $("tooltip").classList.add("hidden");
+    canvas.style.cursor = "default";
+  };
+  canvas.onclick = (ev) => {
+    const hm = canvas._heatmap;
+    if (!hm || !opts.onClick) return;
+    const r = canvas.getBoundingClientRect();
+    const mx = ev.clientX - r.left;
+    const my = ev.clientY - r.top;
+    const j = Math.floor((mx - hm.left) / hm.cw);
+    const i = Math.floor((my - hm.top) / hm.ch);
+    if (i < 0 || j < 0 || i >= hm.rows || j >= hm.cols) return;
+    opts.onClick(i, hm.cols[j]);
+  };
+}
+
+async function renderGenScatter() {
+  if (!S.generation) return;
+  const key = `${S.selection.space}:L${S.selection.layer}`;
+  const traj = buildTrajectory();
+  let context = S.genBackground;
+  if (!context || context.space !== S.selection.space || context.layer !== S.selection.layer) {
+    try {
+      context = await api(`/api/space/points?space=${encodeURIComponent(S.selection.space)}&layer=${S.selection.layer}&mode=${encodeURIComponent(S.selection.mode)}&n_bins=${S.selection.n_bins}&sample=3000`);
+      S.genBackground = context;
+    } catch (err) {
+      context = null;
+    }
+  }
+  $("genScatterHint").textContent = `${key} · ${S.generation.tokens.length} Tokens · Schritt ${S.step}`;
+  const pca = context?.pca_explained || [];
+  drawScatter($("genScatter"), {
+    background: context?.background,
+    points: context?.points || [],
+    viz: context?.viz,
+    bounds: context?.bounds,
+    colorBy: "split",
+    showVoronoi: true,
+    showDensity: true,
+    trajectory: traj,
+    xLabel: `PC1${pca[0] != null ? ` (${fmtPct(pca[0])})` : ""}`,
+    yLabel: `PC2${pca[1] != null ? ` (${fmtPct(pca[1])})` : ""}`,
+    onMetricClick: (item) => inspectIndex(item.idx),
+    onTrajectoryClick: (item) => selectGenToken(item.tokenIndex, item.specKey),
+  });
+}
+
+function specKeyForSelection() {
+  return `${S.selection.space}:L${S.selection.layer}`;
+}
+
+function selectGenToken(i, specKey = null) {
+  if (!S.generation) return;
+  stopPlay();
+  const t = S.generation.tokens[i];
+  if (!t) return;
+  const keys = Object.keys(t.specs || {});
+  let key = specKey || specKeyForSelection();
+  if (!keys.includes(key)) key = keys[0];
+  if (!key) return;
+  S.selectedGen = { i, specKey: key };
+  S.step = Math.max(S.step, i + 1);
+  renderGeneration();
+  renderGenHeatmap();
+  renderGenScatter();
+}
+
+function renderGenTable() {
+  const g = S.generation;
+  if (!g) return;
+  const key = S.selectedGen?.specKey || specKeyForSelection();
+  const rows = g.tokens.slice(0, S.step);
+  $("genTable").innerHTML = `
+    <thead><tr>
+      <th>#</th><th>Token</th><th>Art</th><th>max</th><th>mean</th>
+      <th>Score</th><th>Cov</th><th>Cluster</th><th>p_cell</th><th>p_knn</th><th>p_glob</th><th>Range</th><th>H(next)</th>
+    </tr></thead>
+    <tbody>
+      ${rows.map((t, i) => {
+        const spec = t.specs?.[key] || Object.values(t.specs || {})[0] || {};
+        const sel = S.selectedGen?.i === i;
+        return `<tr data-index="${i}" class="${sel ? "selected" : ""}">
+          <td class="num">${i}</td>
+          <td>${escapeHtml(t.display ?? t.token)}</td>
+          <td>${escapeHtml(t.kind)}</td>
+          <td class="num">${fmtNum(t.aggregate?.max)}</td>
+          <td class="num">${fmtNum(t.aggregate?.mean)}</td>
+          <td class="num">${fmtNum(spec.score)}</td>
+          <td>${spec.coverage ? "ja" : "nein"}</td>
+          <td class="num">${spec.cluster_id ?? "–"}</td>
+          <td class="num">${fmtNum(spec.p_cell)}</td>
+          <td class="num">${fmtNum(spec.p_knn)}</td>
+          <td class="num">${fmtNum(spec.p_global)}</td>
+          <td class="num">${fmtNum(spec.range_fraction)}</td>
+          <td class="num">${fmtNum(t.sampling?.entropy)}</td>
+        </tr>`;
+      }).join("")}
+    </tbody>`;
+  $$("#genTable tbody tr").forEach((tr) => {
+    tr.addEventListener("click", () => selectGenToken(Number(tr.dataset.index), key));
+  });
+}
+
+function renderGenFormula() {
+  const target = $("genFormula");
+  if (!S.generation) {
+    target.innerHTML = `<span class="hint">Noch keine Generierung.</span>`;
+    return;
+  }
+  const sel = S.selectedGen;
+  if (!sel) {
+    target.innerHTML = `<span class="hint">Klicke ein Token in der Tabelle, Heatmap oder Trajektorie.</span>`;
+    return;
+  }
+  const t = S.generation.tokens[sel.i];
+  const spec = t?.specs?.[sel.specKey];
+  if (!t || !spec) {
+    target.innerHTML = `<span class="hint">Für dieses Token liegt kein Score vor.</span>`;
+    return;
+  }
+  const cfg = S.generation.config || {};
+  const w = cfg.weights || {};
+  const terms = [];
+  const den = [];
+  const push = (name, value) => {
+    if (value == null || Number.isNaN(value)) return;
+    const ww = Number(w[name] ?? 0);
+    if (ww <= 0) return;
+    terms.push(`${texNum(ww, 2)}\\cdot ${texNum(value)}`);
+    den.push(texNum(ww, 2));
+  };
+  push("coverage", spec.coverage ? 0 : 1);
+  push("cell", spec.p_cell);
+  push("knn", spec.p_knn);
+  push("global", spec.p_global);
+  push("range", spec.range_fraction);
+  const tex = `S \\approx \\frac{${terms.join(" + ") || "0"}}{${den.join(" + ") || "1"}} \\approx ${texNum(spec.score)}`;
+
+  target.innerHTML = `
+    <div class="score-label">Ausgewähltes Token</div>
+    <div class="token-big">${escapeHtml(t.display ?? t.token)}</div>
+    <div class="hint">${t.kind} · Step ${sel.i} · ${escapeHtml(sel.specKey)} · Cluster ${spec.cluster_id} · Coverage ${spec.coverage ? "ja" : "nein"}</div>
+    <div class="kv" style="margin-top:10px">
+      <div class="k">Score</div><div class="v">${fmtNum(spec.score, 4)}</div>
+      <div class="k">p_cell</div><div class="v">${fmtNum(spec.p_cell)}</div>
+      <div class="k">p_global</div><div class="v">${fmtNum(spec.p_global)}</div>
+      <div class="k">p_knn</div><div class="v">${fmtNum(spec.p_knn)}</div>
+      <div class="k">range_fraction</div><div class="v">${fmtNum(spec.range_fraction)}</div>
+      <div class="k">d_global</div><div class="v">${fmtNum(spec.d_global)}</div>
+      <div class="k">d_knn</div><div class="v">${fmtNum(spec.d_knn)}</div>
+      <div class="k">dist_cell</div><div class="v">${fmtNum(spec.dist_cell)}</div>
+      <div class="k">PCA</div><div class="v">${(spec.pca || []).map((v) => fmtNum(v)).join(", ")}</div>
+      <div class="k">H(next)</div><div class="v">${fmtNum(t.sampling?.entropy)}</div>
+      <div class="k">top1 prob</div><div class="v">${fmtNum(t.sampling?.top1_prob)}</div>
+      <div class="k">actual next prob</div><div class="v">${fmtNum(t.sampling?.actual_next_prob)}</div>
+    </div>
+  `;
+  target.appendChild(mathBlock(tex));
+  if (t.sampling?.topk?.length) {
+    const div = document.createElement("div");
+    div.className = "table-wrap";
+    div.innerHTML = `
+      <table class="data-table">
+        <thead><tr><th>Top-k Token</th><th>prob</th></tr></thead>
+        <tbody>${t.sampling.topk.map((x) => `<tr><td>${escapeHtml(x.token)}</td><td class="num">${fmtNum(x.prob, 5)}</td></tr>`).join("")}</tbody>
+      </table>`;
+    target.appendChild(div);
+  }
+}
+
+function togglePlay() {
+  if (S.playing) {
+    stopPlay();
+    return;
+  }
+  if (!S.generation) return;
+  S.playing = true;
+  S.step = 0;
+  $("btnPlay").textContent = "Stop";
+  renderGeneration();
+  S.playTimer = setInterval(() => {
+    S.step = Math.min(S.generation.tokens.length, S.step + 1);
+    if (S.step >= S.generation.tokens.length) stopPlay();
+    renderGeneration();
+    renderGenHeatmap();
+    renderGenScatter();
+  }, 160);
+}
+
+function stopPlay() {
+  S.playing = false;
+  if (S.playTimer) clearInterval(S.playTimer);
+  S.playTimer = null;
+  $("btnPlay").textContent = "Play";
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  initTabs();
+  initControls();
+  renderMath();
+  loadConfigEditor();
+  pollStatus();
+  setInterval(pollStatus, 1200);
+});

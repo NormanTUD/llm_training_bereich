@@ -1,0 +1,127 @@
+{
+  "model": "c10e331c0f994d5c",
+  "activation": "88b2e77c15b1f519",
+  "stats": "dbc86c1e76a48ba5",
+  "cluster": "5735530421ce8013",
+  "created_at": "2026-11-27T21:53:45",
+  "config": {
+    "data": {
+      "data_dir": "data",
+      "run_dir": "runs/smoke2",
+      "text_path": "data/zarathustra.txt",
+      "raw_path": "data/zarathustra_raw.txt",
+      "urls": [
+        "https://gutenberg.pglaf.org/7/2/0/7205/7205-0.txt",
+        "https://mirrors.xmission.com/gutenberg/7/2/0/7205/7205-0.txt",
+        "https://www.gutenberg.org/cache/epub/7205/pg7205.txt",
+        "https://www.gutenberg.org/files/7205/7205-0.txt",
+        "https://www.gutenberg.org/dirs/7/2/0/7205/7205-0.txt"
+      ],
+      "download": true,
+      "val_fraction": 0.1,
+      "split_mode": "contiguous",
+      "min_paragraph_chars": 20,
+      "max_chars": 20000,
+      "seed": 42
+    },
+    "tokenizer": {
+      "vocab_size": 1024,
+      "min_frequency": 2
+    },
+    "model": {
+      "context_length": 128,
+      "n_layers": 2,
+      "n_heads": 4,
+      "d_model": 64,
+      "d_ff": 256,
+      "dropout": 0.1,
+      "tie_weights": true,
+      "init_std": 0.02
+    },
+    "train": {
+      "device": "auto",
+      "batch_size": 32,
+      "max_steps": 20,
+      "eval_interval": 100,
+      "eval_batches": 20,
+      "learning_rate": 0.0003,
+      "weight_decay": 0.01,
+      "warmup_steps": 100,
+      "grad_clip": 1.0,
+      "patience": 8,
+      "num_threads": 4,
+      "log_interval": 20,
+      "quick": false,
+      "seed": 42
+    },
+    "activations": {
+      "spaces": [
+        "residual",
+        "attention",
+        "mlp",
+        "logits"
+      ],
+      "mlp_mode": "hidden",
+      "overlap": 0.5,
+      "storage_dtype": "float16",
+      "exclude_special": true,
+      "stats_sample": 20000,
+      "pca_store_dims": 16,
+      "pca_fit_sample": 20000,
+      "knn_k": 10,
+      "knn_ref_size": 16000,
+      "knn_calib_size": 4000,
+      "metric_sample": 4000,
+      "seed": 42
+    },
+    "clustering": {
+      "grid_mode": "pca",
+      "n_bins": 4,
+      "pca_grid_dims": 4,
+      "pq_blocks": 8,
+      "pq_codebook_size": 16,
+      "kmeans_clusters": 64,
+      "kmeans_dims": 32,
+      "kmeans_iterations": 20,
+      "kmeans_sample": 16000,
+      "bin_low_q": 0.5,
+      "bin_high_q": 99.5,
+      "sweep_n_bins": [
+        2,
+        3,
+        4,
+        5,
+        6,
+        8,
+        10,
+        12,
+        16,
+        20,
+        24,
+        32
+      ],
+      "sweep_sample": 12000,
+      "viz_bins": 8,
+      "viz_dims": 2,
+      "seed": 42
+    },
+    "metrics": {
+      "weights": {
+        "coverage": 0.25,
+        "cell": 0.2,
+        "knn": 0.25,
+        "global": 0.15,
+        "range": 0.15
+      },
+      "cell_distance_space": "auto",
+      "knn_distance_space": "auto",
+      "aggregate": "both",
+      "p_cell_empty": 1.0
+    },
+    "server": {
+      "host": "127.0.0.1",
+      "port": 8765,
+      "open_browser": true
+    }
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "fingerprint": "4779178a2b1cc858",
+  "vocab_size": 1024,
+  "requested_vocab_size": 1024,
+  "min_frequency": 2,
+  "special_tokens": [
+    "<pad>",
+    "<bos>",
+    "<eos>",
+    "<unk>"
+  ],
+  "train_paragraphs": 111
+}

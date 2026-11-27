@@ -1,0 +1,11 @@
+{
+  "mode": "pca",
+  "space": "residual",
+  "layer": 1,
+  "n_bins": 4,
+  "n_clusters": 209,
+  "grid_dims": 4,
+  "n_train": 5120,
+  "stats_fingerprint": "dbc86c1e76a48ba5",
+  "config_key": "98bdd5bc3d925fc6"
+}

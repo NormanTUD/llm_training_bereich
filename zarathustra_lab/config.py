@@ -1,0 +1,370 @@
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import json
+import math
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Type, TypeVar, get_type_hints
+
+
+GUTENBERG_URLS = [
+    "https://gutenberg.pglaf.org/7/2/0/7205/7205-0.txt",
+    "https://mirrors.xmission.com/gutenberg/7/2/0/7205/7205-0.txt",
+    "https://www.gutenberg.org/cache/epub/7205/pg7205.txt",
+    "https://www.gutenberg.org/files/7205/7205-0.txt",
+    "https://www.gutenberg.org/dirs/7/2/0/7205/7205-0.txt",
+]
+
+
+@dataclass
+class DataConfig:
+    data_dir: str = "data"
+    run_dir: str = "runs/default"
+    text_path: str = "data/zarathustra.txt"
+    raw_path: str = "data/zarathustra_raw.txt"
+    urls: List[str] = field(default_factory=lambda: list(GUTENBERG_URLS))
+    download: bool = True
+    val_fraction: float = 0.08
+    split_mode: str = "contiguous"  # contiguous | random | none
+    min_paragraph_chars: int = 20
+    max_chars: int = 0  # 0 = use the whole cleaned text
+    seed: int = 42
+
+
+@dataclass
+class TokenizerConfig:
+    vocab_size: int = 2048
+    min_frequency: int = 2
+
+
+@dataclass
+class ModelConfig:
+    context_length: int = 64
+    n_layers: int = 2
+    n_heads: int = 4
+    d_model: int = 64
+    d_ff: int = 256
+    dropout: float = 0.1
+    tie_weights: bool = True
+    init_std: float = 0.02
+
+
+@dataclass
+class TrainConfig:
+    device: str = "auto"  # auto | cpu | cuda | mps
+    batch_size: int = 16
+    max_steps: int = 800
+    eval_interval: int = 100
+    eval_batches: int = 10
+    learning_rate: float = 3e-4
+    weight_decay: float = 0.01
+    warmup_steps: int = 100
+    grad_clip: float = 1.0
+    patience: int = 4
+    num_threads: int = 4
+    log_interval: int = 20
+    quick: bool = False
+    seed: int = 42
+
+
+@dataclass
+class ActivationConfig:
+    spaces: List[str] = field(
+        default_factory=lambda: ["residual", "attention", "mlp", "logits"]
+    )
+    mlp_mode: str = "hidden"  # hidden (d_ff) | out (d_model)
+    overlap: float = 0.5
+    storage_dtype: str = "float16"
+    exclude_special: bool = True
+    stats_sample: int = 20000
+    pca_store_dims: int = 16
+    pca_fit_sample: int = 20000
+    knn_k: int = 10
+    knn_ref_size: int = 16000
+    knn_calib_size: int = 4000
+    metric_sample: int = 4000
+    seed: int = 42
+
+
+@dataclass
+class ClusterConfig:
+    grid_mode: str = "full"  # full | pca | pq | kmeans
+    n_bins: int = 4
+    pca_grid_dims: int = 4
+    pq_blocks: int = 8
+    pq_codebook_size: int = 16
+    kmeans_clusters: int = 64
+    kmeans_dims: int = 32
+    kmeans_iterations: int = 20
+    kmeans_sample: int = 16000
+    bin_low_q: float = 0.5
+    bin_high_q: float = 99.5
+    sweep_n_bins: List[int] = field(
+        default_factory=lambda: [2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 32]
+    )
+    sweep_sample: int = 12000
+    viz_bins: int = 8
+    viz_dims: int = 2
+    seed: int = 42
+
+
+@dataclass
+class MetricConfig:
+    weights: Dict[str, float] = field(
+        default_factory=lambda: {
+            "coverage": 0.25,
+            "cell": 0.20,
+            "knn": 0.25,
+            "global": 0.15,
+            "range": 0.15,
+        }
+    )
+    cell_distance_space: str = "auto"  # auto | full | pca
+    knn_distance_space: str = "auto"  # auto | full | pca
+    aggregate: str = "both"  # max | mean | both
+    p_cell_empty: float = 1.0
+
+
+@dataclass
+class ServerConfig:
+    host: str = "127.0.0.1"
+    port: int = 8765
+    open_browser: bool = True
+
+
+@dataclass
+class Config:
+    data: DataConfig = field(default_factory=DataConfig)
+    tokenizer: TokenizerConfig = field(default_factory=TokenizerConfig)
+    model: ModelConfig = field(default_factory=ModelConfig)
+    train: TrainConfig = field(default_factory=TrainConfig)
+    activations: ActivationConfig = field(default_factory=ActivationConfig)
+    clustering: ClusterConfig = field(default_factory=ClusterConfig)
+    metrics: MetricConfig = field(default_factory=MetricConfig)
+    server: ServerConfig = field(default_factory=ServerConfig)
+
+    # ------------------------------------------------------------------ io
+    def to_dict(self) -> Dict[str, Any]:
+        return dataclasses.asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "Config":
+        return _dataclass_from_dict(cls, data)
+
+    def save(self, path: str | Path) -> None:
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(self.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+
+    @classmethod
+    def load(cls, path: str | Path) -> "Config":
+        return cls.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
+
+    # ------------------------------------------------------------ validation
+    def validate(self) -> "Config":
+        d, t, m, tr = self.data, self.tokenizer, self.model, self.train
+        a, c, me = self.activations, self.clustering, self.metrics
+
+        if not (0.0 <= d.val_fraction < 1.0):
+            raise ValueError("data.val_fraction muss in [0, 1) liegen.")
+        if d.split_mode not in {"contiguous", "random", "none"}:
+            raise ValueError("data.split_mode muss contiguous, random oder none sein.")
+        if d.max_chars < 0:
+            raise ValueError("data.max_chars muss >= 0 sein.")
+        if d.min_paragraph_chars < 1:
+            raise ValueError("data.min_paragraph_chars muss >= 1 sein.")
+
+        if t.vocab_size < 128:
+            raise ValueError("tokenizer.vocab_size muss >= 128 sein.")
+        if t.min_frequency < 1:
+            raise ValueError("tokenizer.min_frequency muss >= 1 sein.")
+
+        if m.context_length < 8:
+            raise ValueError("model.context_length muss >= 8 sein.")
+        if m.n_layers < 1:
+            raise ValueError("model.n_layers muss >= 1 sein.")
+        if m.d_model < 8 or m.d_model % m.n_heads != 0:
+            raise ValueError("model.d_model muss >= 8 und durch n_heads teilbar sein.")
+        if m.d_ff < m.d_model:
+            raise ValueError("model.d_ff muss >= d_model sein.")
+        if not (0.0 <= m.dropout < 1.0):
+            raise ValueError("model.dropout muss in [0, 1) liegen.")
+
+        if tr.device not in {"auto", "cpu", "cuda", "mps"}:
+            raise ValueError("train.device muss auto, cpu, cuda oder mps sein.")
+        if tr.batch_size < 1 or tr.max_steps < 1:
+            raise ValueError("train.batch_size und train.max_steps muessen >= 1 sein.")
+        if tr.eval_interval < 1 or tr.eval_batches < 1:
+            raise ValueError("train.eval_interval und eval_batches muessen >= 1 sein.")
+        if tr.num_threads < 1:
+            raise ValueError("train.num_threads muss >= 1 sein.")
+
+        allowed_spaces = {"residual", "attention", "mlp", "logits"}
+        a.spaces = list(dict.fromkeys(a.spaces))
+        if not a.spaces or any(s not in allowed_spaces for s in a.spaces):
+            raise ValueError(
+                "activations.spaces muss eine nicht-leere Teilmenge von "
+                f"{sorted(allowed_spaces)} sein."
+            )
+        if a.mlp_mode not in {"hidden", "out"}:
+            raise ValueError("activations.mlp_mode muss hidden oder out sein.")
+        if not (0.0 <= a.overlap < 1.0):
+            raise ValueError("activations.overlap muss in [0, 1) liegen.")
+        if a.storage_dtype not in {"float16", "float32"}:
+            raise ValueError("activations.storage_dtype muss float16 oder float32 sein.")
+        if a.knn_k < 1:
+            raise ValueError("activations.knn_k muss >= 1 sein.")
+        if a.pca_store_dims < 2:
+            raise ValueError("activations.pca_store_dims muss >= 2 sein.")
+
+        if c.grid_mode not in {"full", "pca", "pq", "kmeans"}:
+            raise ValueError("clustering.grid_mode muss full, pca, pq oder kmeans sein.")
+        if c.n_bins < 2:
+            raise ValueError("clustering.n_bins muss >= 2 sein.")
+        if c.pca_grid_dims < 2:
+            raise ValueError("clustering.pca_grid_dims muss >= 2 sein.")
+        if c.pq_blocks < 1 or c.pq_codebook_size < 2:
+            raise ValueError("clustering.pq_blocks >= 1 und pq_codebook_size >= 2.")
+        if c.kmeans_clusters < 2:
+            raise ValueError("clustering.kmeans_clusters muss >= 2 sein.")
+        if not (0.0 <= c.bin_low_q < c.bin_high_q <= 100.0):
+            raise ValueError("clustering.bin_low_q < bin_high_q muss in [0, 100] sein.")
+        if c.viz_dims not in {2, 3}:
+            raise ValueError("clustering.viz_dims muss 2 oder 3 sein.")
+        if c.viz_bins < 2:
+            raise ValueError("clustering.viz_bins muss >= 2 sein.")
+        c.sweep_n_bins = sorted({int(n) for n in c.sweep_n_bins if int(n) >= 2})
+        if not c.sweep_n_bins:
+            raise ValueError("clustering.sweep_n_bins darf nicht leer sein.")
+
+        needed_pca = max(3, c.pca_grid_dims)
+        if c.grid_mode == "kmeans" and c.kmeans_dims > 0:
+            needed_pca = max(needed_pca, min(c.kmeans_dims, a.pca_store_dims))
+        if a.pca_store_dims < needed_pca:
+            a.pca_store_dims = needed_pca
+
+        if me.aggregate not in {"max", "mean", "both"}:
+            raise ValueError("metrics.aggregate muss max, mean oder both sein.")
+        if me.cell_distance_space not in {"auto", "full", "pca"}:
+            raise ValueError("metrics.cell_distance_space muss auto, full oder pca sein.")
+        if me.knn_distance_space not in {"auto", "full", "pca"}:
+            raise ValueError("metrics.knn_distance_space muss auto, full oder pca sein.")
+        if any(v < 0 for v in me.weights.values()):
+            raise ValueError("metrics.weights muessen nicht-negativ sein.")
+        total = float(sum(me.weights.values()))
+        if total <= 0:
+            raise ValueError("metrics.weights muessen eine positive Summe haben.")
+        me.weights = {k: float(v) / total for k, v in me.weights.items()}
+
+        if not (0 < self.server.port < 65536):
+            raise ValueError("server.port muss in (0, 65536) liegen.")
+
+        return self
+
+    # -------------------------------------------------------------- quick
+    def apply_quick(self) -> "Config":
+        self.train.quick = True
+        if self.data.max_chars == 0:
+            self.data.max_chars = 50000
+        self.tokenizer.vocab_size = min(self.tokenizer.vocab_size, 1024)
+        self.model.context_length = min(self.model.context_length, 64)
+        self.model.n_layers = 1
+        self.model.n_heads = 4
+        self.model.d_model = 64
+        self.model.d_ff = 128
+        self.train.batch_size = min(self.train.batch_size, 16)
+        self.train.max_steps = min(self.train.max_steps, 80)
+        self.train.eval_interval = min(self.train.eval_interval, 40)
+        self.train.eval_batches = min(self.train.eval_batches, 5)
+        self.train.patience = min(self.train.patience, 2)
+        self.activations.stats_sample = min(self.activations.stats_sample, 2000)
+        self.activations.pca_fit_sample = min(self.activations.pca_fit_sample, 2000)
+        self.activations.pca_store_dims = min(self.activations.pca_store_dims, 8)
+        self.activations.knn_ref_size = min(self.activations.knn_ref_size, 1000)
+        self.activations.knn_calib_size = min(self.activations.knn_calib_size, 300)
+        self.activations.metric_sample = min(self.activations.metric_sample, 300)
+        self.activations.knn_k = min(self.activations.knn_k, 5)
+        self.clustering.sweep_sample = min(self.clustering.sweep_sample, 1000)
+        self.clustering.kmeans_sample = min(self.clustering.kmeans_sample, 1000)
+        self.clustering.kmeans_iterations = min(self.clustering.kmeans_iterations, 8)
+        return self.validate()
+
+    # --------------------------------------------------------------- hashes
+    def _hash(self, obj: Any) -> str:
+        blob = json.dumps(obj, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        return hashlib.sha256(blob).hexdigest()[:16]
+
+    def data_fingerprint(self) -> str:
+        return self._hash(
+            {
+                "data": dataclasses.asdict(self.data),
+                "tokenizer": dataclasses.asdict(self.tokenizer),
+            }
+        )
+
+    def model_fingerprint(self) -> str:
+        return self._hash(
+            {
+                "data": self.data_fingerprint(),
+                "model": dataclasses.asdict(self.model),
+                "train": {
+                    k: v
+                    for k, v in dataclasses.asdict(self.train).items()
+                    if k not in {"quick", "num_threads"}
+                },
+            }
+        )
+
+    def activation_fingerprint(self) -> str:
+        return self._hash(
+            {
+                "model": self.model_fingerprint(),
+                "activations": dataclasses.asdict(self.activations),
+            }
+        )
+
+    def cluster_fingerprint(self) -> str:
+        return self._hash(
+            {
+                "activation": self.activation_fingerprint(),
+                "clustering": dataclasses.asdict(self.clustering),
+                "metrics": dataclasses.asdict(self.metrics),
+            }
+        )
+
+
+T = TypeVar("T")
+
+
+def _dataclass_from_dict(cls: Type[T], data: Dict[str, Any]) -> T:
+    hints = get_type_hints(cls)
+    kwargs: Dict[str, Any] = {}
+    for f in dataclasses.fields(cls):
+        if f.name not in data:
+            continue
+        value = data[f.name]
+        ftype = hints.get(f.name, f.type)
+        if dataclasses.is_dataclass(ftype) and isinstance(value, dict):
+            kwargs[f.name] = _dataclass_from_dict(ftype, value)
+        else:
+            kwargs[f.name] = value
+    return cls(**kwargs)
+
+
+def deep_patch(config: Config, patch: Dict[str, Any]) -> Config:
+    """Return a validated Config with a nested dict patch applied."""
+    base = config.to_dict()
+    _deep_update(base, patch)
+    return Config.from_dict(base).validate()
+
+
+def _deep_update(dst: Dict[str, Any], patch: Dict[str, Any]) -> None:
+    for key, value in patch.items():
+        if isinstance(value, dict) and isinstance(dst.get(key), dict):
+            _deep_update(dst[key], value)
+        else:
+            dst[key] = value

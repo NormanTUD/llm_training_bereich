@@ -1,0 +1,12 @@
+{
+  "mode": "full",
+  "space": "logits",
+  "layer": 1,
+  "n_bins": 4,
+  "n_clusters": 9109,
+  "grid_dims": 1024,
+  "n_train": 9109,
+  "elapsed": 0.7599565982818604,
+  "stats_fingerprint": "76d0ec8d48ec45b0",
+  "config_key": "4dfca0146b9fce45"
+}

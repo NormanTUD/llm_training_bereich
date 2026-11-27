@@ -1,0 +1,454 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Zarathustra Feature Space Lab</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script defer src="/static/vendor/temml.min.js"></script>
+  <script defer src="/static/app.js"></script>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-mark">Z</span>
+    <div>
+      <div class="brand-title">Zarathustra Feature Space Lab</div>
+      <div class="brand-sub">Mini-LLM · Layer-Aktivierungen · Grid/Voronoi-Novelty</div>
+    </div>
+  </div>
+  <div class="statusline">
+    <span id="statusBadge" class="badge">idle</span>
+    <span id="statusMessage" class="status-message">noch nicht gestartet</span>
+    <span id="deviceBadge" class="badge muted"></span>
+  </div>
+</header>
+
+<nav class="tabs" id="tabs">
+  <button data-tab="pipeline" class="active">Pipeline</button>
+  <button data-tab="data">Daten &amp; Tokens</button>
+  <button data-tab="training">Training</button>
+  <button data-tab="space">Feature Space</button>
+  <button data-tab="generator">Generator</button>
+  <button data-tab="formulas">Formeln &amp; Methodik</button>
+</nav>
+
+<main>
+  <!-- ============================================================ PIPELINE -->
+  <section id="tab-pipeline" class="tab-panel active">
+    <div class="grid two">
+      <div class="card">
+        <div class="card-head">
+          <h2>Pipeline</h2>
+          <div class="row gap">
+            <button id="btnStart" class="btn">Start / Laden</button>
+            <button id="btnRetrain" class="btn danger">Neu trainieren</button>
+            <button id="btnRefreshData" class="btn ghost">Daten neu laden</button>
+          </div>
+        </div>
+        <div class="progress-wrap">
+          <div class="progress-label">
+            <span>Gesamt</span>
+            <span id="overallProgressLabel">0%</span>
+          </div>
+          <div class="progress"><div id="overallProgress" class="progress-fill"></div></div>
+        </div>
+        <div id="stageList" class="stage-list"></div>
+        <p class="hint">
+          Der erste Lauf lädt den Text, trainiert das Mini-Modell, extrahiert pro Layer
+          Aktivierungen und baut Cluster + Novelty-Statistik. Das kann einige Minuten dauern.
+        </p>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>Status</h2>
+          <span class="badge muted" id="elapsedBadge">0s</span>
+        </div>
+        <div id="statusDetails" class="kv"></div>
+        <div class="formula-inline">
+          <div class="math" data-tex="\text{overall} = \frac{\text{stage-index} + \text{stage-progress}}{|\text{stages}|}"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Konfiguration</h2>
+        <div class="row gap">
+          <button id="btnSaveConfig" class="btn">Config speichern &amp; neu clustern</button>
+          <button id="btnRetrainConfig" class="btn danger">Config speichern &amp; neu trainieren</button>
+        </div>
+      </div>
+      <p class="hint">
+        Alles ist als JSON editierbar: Modellgröße, Trainingsschritte, Val-Split,
+        Aktivierungs-Spaces, Grid-Modus, n_bins, kNN-Stichproben, Metrik-Gewichte.
+        Änderungen an Daten/Modell/Training lösen einen neuen Lauf aus; reine
+        Cluster-/Metrik-Änderungen werden ohne Retraining neu berechnet.
+      </p>
+      <textarea id="configEditor" spellcheck="false"></textarea>
+      <div id="configError" class="error-box hidden"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Log</h2>
+        <label class="check"><input type="checkbox" id="autoScrollLog" checked> auto-scroll</label>
+      </div>
+      <pre id="pipelineLog" class="log"></pre>
+    </div>
+  </section>
+
+  <!-- ================================================================ DATA -->
+  <section id="tab-data" class="tab-panel">
+    <div class="grid three">
+      <div class="card">
+        <h2>Korpus</h2>
+        <div id="datasetStats" class="kv"></div>
+      </div>
+      <div class="card">
+        <h2>Train / Val</h2>
+        <div id="splitBar" class="split-bar"></div>
+        <div id="splitStats" class="kv small"></div>
+        <div class="formula-inline">
+          <div class="math" data-tex="\text{val-fraction} = \frac{\text{val-chars}}{\text{train-chars} + \text{val-chars}}"></div>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Tokenizer</h2>
+        <div id="tokenStats" class="kv"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Beispiel-Tokenisierung</h2>
+        <span class="hint">Byte-Level-BPE; Wörter können aus mehreren Tokens bestehen.</span>
+      </div>
+      <div id="tokenizerSample" class="token-sample"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Text-Auszug</h2>
+        <span class="hint">bereinigter Gutenberg-Text</span>
+      </div>
+      <pre id="textPreview" class="text-preview"></pre>
+    </div>
+  </section>
+
+  <!-- ============================================================ TRAINING -->
+  <section id="tab-training" class="tab-panel">
+    <div class="grid two">
+      <div class="card">
+        <div class="card-head">
+          <h2>Loss</h2>
+          <span class="hint" id="trainingSummaryHint"></span>
+        </div>
+        <canvas id="lossChart" class="chart tall"></canvas>
+        <div class="formula-inline">
+          <div class="math" data-tex="\mathcal{L} = -\frac{1}{T}\sum_{t=1}^{T}\log p_\theta(x_t \mid x_{&lt;t})"></div>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Modell</h2>
+        <div id="trainingStats" class="kv"></div>
+        <div id="checkpointList" class="kv small"></div>
+      </div>
+    </div>
+    <div class="card">
+      <h2>History</h2>
+      <div class="table-wrap">
+        <table id="historyTable" class="data-table"></table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ========================================================= FEATURE SPACE -->
+  <section id="tab-space" class="tab-panel">
+    <div class="card controls-card">
+      <div class="controls">
+        <label>Space
+          <select id="spaceSelect"></select>
+        </label>
+        <label>Layer
+          <select id="layerSelect"></select>
+        </label>
+        <label>Cluster-Modus
+          <select id="clusterMode">
+            <option value="full">Full-Space-Grid (wörtlich)</option>
+            <option value="pca">PCA-Grid</option>
+            <option value="pq">Product Quantization</option>
+            <option value="kmeans">k-Means</option>
+          </select>
+        </label>
+        <label>n_bins / K
+          <input id="nBinsInput" type="number" min="2" max="4096" value="4">
+        </label>
+        <label>Punkte
+          <select id="sampleSize">
+            <option value="2000">2 000</option>
+            <option value="5000" selected>5 000</option>
+            <option value="10000">10 000</option>
+            <option value="20000">20 000</option>
+          </select>
+        </label>
+        <label>Färbung
+          <select id="colorBy">
+            <option value="split">Train / Val</option>
+            <option value="score">Novelty-Score</option>
+            <option value="coverage">Coverage</option>
+            <option value="cluster">Cluster-ID</option>
+            <option value="p_global">Distanz-Perzentil</option>
+          </select>
+        </label>
+        <label class="check"><input type="checkbox" id="showVoronoi" checked> Voronoi</label>
+        <label class="check"><input type="checkbox" id="showDensity" checked> Dichte</label>
+        <button id="btnApplyClusters" class="btn">Cluster neu berechnen</button>
+        <button id="btnReloadSpace" class="btn ghost">Ansicht neu laden</button>
+      </div>
+      <div id="spaceWarning" class="warn-box hidden"></div>
+    </div>
+
+    <div class="grid space-grid">
+      <div class="card">
+        <div class="card-head">
+          <h2 id="scatterTitle">PCA-Projektion</h2>
+          <span class="hint" id="scatterHint"></span>
+        </div>
+        <canvas id="spaceScatter" class="chart scatter"></canvas>
+        <div class="legend" id="scatterLegend"></div>
+        <div class="formula-inline">
+          <div class="math" data-tex="z = (x-\bar{x})V_k,\qquad \text{Voronoi}(s)=\{x:\ \lVert z-s\rVert_2 \le \lVert z-s'\rVert_2\ \forall s'\}"></div>
+        </div>
+      </div>
+
+      <div class="card side-card">
+        <h2>Cluster</h2>
+        <div id="clusterSummary" class="kv"></div>
+        <canvas id="clusterBars" class="chart small"></canvas>
+        <p class="hint">
+          Belegte Zellen und effektive Clusterzahl. Bei „Full-Space-Grid“ kann die
+          Clusterzahl gegen die Tokenzahl gehen — das ist der Fluch der Dimensionen,
+          kein Bug. Wechsle für kompakte Regionen auf PCA/PQ/k-Means.
+        </p>
+      </div>
+    </div>
+
+    <div class="grid two">
+      <div class="card">
+        <div class="card-head">
+          <h2>Grid-Sweep</h2>
+          <span class="hint">Wie viele Cluster entstehen bei n_bins?</span>
+        </div>
+        <canvas id="sweepChart" class="chart"></canvas>
+        <p class="hint" id="sweepHint"></p>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <h2>Dimensionen</h2>
+          <span class="hint">min / q_low / mean / q_high / max</span>
+        </div>
+        <canvas id="dimStatsChart" class="chart"></canvas>
+        <div id="dimStatsHint" class="hint"></div>
+      </div>
+    </div>
+
+    <div class="grid two">
+      <div class="card">
+        <div class="card-head">
+          <h2>Reale Dimensionsschnitte</h2>
+          <span class="hint">zwei Rohdimensionen der Aktivierung</span>
+        </div>
+        <div class="controls compact">
+          <label>Dim X <input id="rawDimX" type="number" min="0" value="0"></label>
+          <label>Dim Y <input id="rawDimY" type="number" min="0" value="1"></label>
+          <button id="btnRawTop" class="btn ghost">Top-Varianz</button>
+          <button id="btnRawPoints" class="btn">Schnitt laden</button>
+        </div>
+        <canvas id="rawScatter" class="chart scatter"></canvas>
+        <div class="formula-inline">
+          <div class="math" data-tex="\text{Punkt}_i = (x_{i,d_x},\,x_{i,d_y})"></div>
+        </div>
+      </div>
+      <div class="card side-card">
+        <h2>Token-Inspector</h2>
+        <div id="tokenInspector" class="inspector">
+          <p class="hint">Klicke einen Punkt im Scatter oder ein Token im Generator.</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Metriken dieses Space/Layers</h2>
+        <span class="hint" id="metricsHint"></span>
+      </div>
+      <div id="metricsSummary" class="kv"></div>
+      <div class="formula-inline">
+        <div class="math" data-tex="S = \frac{w_{\text{cov}}(1-\text{cov}) + w_{\text{cell}}p_{\text{cell}} + w_{\text{knn}}p_{\text{knn}} + w_{\text{glob}}p_{\text{glob}} + w_{\text{range}}r}{\sum w}"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ GENERATOR -->
+  <section id="tab-generator" class="tab-panel">
+    <div class="grid two">
+      <div class="card">
+        <h2>Prompt</h2>
+        <textarea id="genPrompt" class="prompt" spellcheck="false">Der Mensch ist ein Seil,</textarea>
+        <div class="controls">
+          <label>Max. Tokens <input id="genMax" type="number" min="0" max="200" value="30"></label>
+          <label>Temperatur <input id="genTemp" type="number" min="0" max="2" step="0.05" value="0.9"></label>
+          <label>Top-k <input id="genTopK" type="number" min="1" max="200" value="40"></label>
+          <label>Seed <input id="genSeed" type="number" value="42"></label>
+        </div>
+        <div class="row gap">
+          <button id="btnGenerate" class="btn primary">Vervollständigen (Wort für Wort)</button>
+          <button id="btnEvaluate" class="btn ghost">Nur analysieren</button>
+          <span id="genSpinner" class="spinner hidden"></span>
+        </div>
+        <p class="hint">
+          „Vervollständigen“ generiert Token für Token. „Nur analysieren“ schiebt den
+          Prompt durch das Modell und zeigt die Cluster-/Novelty-Werte der Prompt-Tokens.
+        </p>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <h2>Ausgabe</h2>
+          <span class="badge" id="genStopBadge"></span>
+        </div>
+        <div id="genOutput" class="gen-output"></div>
+        <div class="row gap">
+          <button id="btnPlay" class="btn small">Play</button>
+          <input id="genStepSlider" type="range" min="0" max="0" value="0" class="slider">
+          <span id="genStepLabel" class="hint">0 / 0</span>
+        </div>
+        <div id="genOverall" class="kv"></div>
+      </div>
+    </div>
+
+    <div class="grid two">
+      <div class="card">
+        <div class="card-head">
+          <h2>Score-Heatmap</h2>
+          <span class="hint">Tokens × Feature-Spaces/Layer</span>
+        </div>
+        <canvas id="genHeatmap" class="chart tall"></canvas>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <h2>Trajektorie</h2>
+          <span class="hint" id="genScatterHint"></span>
+        </div>
+        <canvas id="genScatter" class="chart scatter"></canvas>
+        <div class="formula-inline">
+          <div class="math" data-tex="\text{Token }t \mapsto z_t \in \mathbb{R}^2,\qquad \text{Linie} = \text{Generierungsverlauf}"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Token-Tabelle</h2>
+        <span class="hint">Klick auf eine Zeile zeigt die Formel mit eingesetzten Zahlen.</span>
+      </div>
+      <div class="table-wrap">
+        <table id="genTable" class="data-table"></table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Formel für das ausgewählte Token</h2>
+        <span class="hint" id="genFormulaHint"></span>
+      </div>
+      <div id="genFormula" class="formula-detail"></div>
+    </div>
+  </section>
+
+  <!-- ============================================================= FORMULAS -->
+  <section id="tab-formulas" class="tab-panel">
+    <div class="card">
+      <h2>Wie wird gerechnet?</h2>
+      <p class="hint">
+        Alle Formeln werden mit Temml im Browser gerendert. Die Zahlenwerte findest du
+        im Token-Inspector und in der Token-Tabelle; damit lässt sich jeder Score per
+        Hand nachrechnen.
+      </p>
+    </div>
+
+    <div class="grid two">
+      <div class="card">
+        <h3>1. Per-Dimension-Normalisierung</h3>
+        <div class="math block" data-tex="\tilde{x}_d = \operatorname{clip}\!\left(\frac{x_d-q_{\text{low},d}}{q_{\text{high},d}-q_{\text{low},d}},\,0,\,1\right)"></div>
+        <p>q_low/q_high sind per Default das 0.5%- und 99.5%-Quantil der Trainingsdaten pro Dimension. Werte außerhalb werden für das Binning geclippt, aber als <code>range_fraction</code> gezählt.</p>
+      </div>
+      <div class="card">
+        <h3>2. Grid-Bin und Zelle</h3>
+        <div class="math block" data-tex="b_d = \min\!\left(n-1,\left\lfloor n\tilde{x}_d\right\rfloor\right),\qquad c=(b_1,\dots,b_d)"></div>
+        <p>Im Full-Space-Grid ist d die volle Aktivierungsdimension. Bei d=64 und n=4 gibt es theoretisch 4^64 Zellen; praktisch fast so viele wie Tokens.</p>
+      </div>
+      <div class="card">
+        <h3>3. Voronoi / nächster Seed</h3>
+        <div class="math block" data-tex="a(x)=\arg\min_{s\in\mathcal{S}}\lVert \Pi(x)-\Pi(s)\rVert_2,\qquad \mathcal{S}=\{\text{Zentren belegter Zellen}\}"></div>
+        <p>Π ist die PCA-Projektion für die Visualisierung bzw. die verwendeten Grid-Dimensionen. Die Zell-Zuordnung im Full-Space-Grid ist der exakte Bin-Tupel-Hash; die 2D-Voronoi-Flächen sind die Projektion der belegten Zellzentren.</p>
+      </div>
+      <div class="card">
+        <h3>4. Coverage</h3>
+        <div class="math block" data-tex="\mathrm{cov}(x)=\mathbf{1}[c(x)\in\mathcal{C}],\qquad N_c=\sum_{i=1}^{N}\mathbf{1}[c_i=c]"></div>
+        <p>Coverage = 1, wenn die getroffene Zelle im Training mindestens einmal belegt war. Die Zellhäufigkeit ist <code>N_c / N</code>.</p>
+      </div>
+      <div class="card">
+        <h3>5. Zell-Distanz-Perzentil</h3>
+        <div class="math block" data-tex="p_{\text{cell}}(x)=\frac{1}{N_c}\sum_{i:c_i=c}\mathbf{1}\!\left[d(x,\mu_c)\ge d(x_i,\mu_c)\right]"></div>
+        <p>Exakt aus den gespeicherten Trainingsdistanzen der Zelle. Bei leeren Zellen wird <code>p_cell=1</code> gesetzt.</p>
+      </div>
+      <div class="card">
+        <h3>6. kNN-Perzentil</h3>
+        <div class="math block" data-tex="d_k(x)=\left(\text{k-t kleinste Distanz zu } \mathcal{R}\right)^{1/2},\qquad p_{\text{knn}}(x)=\frac{1}{|\mathcal{C}|}\sum_{i\in\mathcal{C}}\mathbf{1}[d_k(x_i)\le d_k(x)]"></div>
+        <p>R ist die gespeicherte kNN-Referenzstichprobe, C die Kalibrierungsstichprobe. Bei hohen Dimensionen (z.B. Logits) wird auf den PCA-Koordinaten gerechnet; die Größen stehen in den Stats.</p>
+      </div>
+      <div class="card">
+        <h3>7. Globale Distanz</h3>
+        <div class="math block" data-tex="d_{\text{glob}}(x)=\left\lVert \frac{x-\mu}{\sigma}\right\rVert_2,\qquad p_{\text{glob}}(x)=\frac{1}{N}\sum_{i=1}^{N}\mathbf{1}[d_{\text{glob}}(x_i)\le d_{\text{glob}}(x)]"></div>
+        <p>Misst, ob ein Token eher im Zentrum oder am Rand der Trainingswolke liegt.</p>
+      </div>
+      <div class="card">
+        <h3>8. Composite-Score</h3>
+        <div class="math block" data-tex="S(x)=\frac{w_{\text{cov}}(1-\mathrm{cov})+w_{\text{cell}}p_{\text{cell}}+w_{\text{knn}}p_{\text{knn}}+w_{\text{glob}}p_{\text{glob}}+w_{\text{range}}r}{\sum w}"></div>
+        <p>Default-Gewichte: coverage 0.25, cell 0.20, knn 0.25, global 0.15, range 0.15. Fehlt eine Komponente (z.B. kNN), wird über die verfügbaren Gewichte renormiert.</p>
+      </div>
+      <div class="card">
+        <h3>9. Aggregation</h3>
+        <div class="math block" data-tex="S_{\max}(x)=\max_{\ell}S_\ell(x),\qquad S_{\text{mean}}(x)=\frac{1}{L}\sum_{\ell=1}^{L}S_\ell(x)"></div>
+        <p>Pro Token werden alle Layer/Spaces aggregiert. Die GUI zeigt <code>max</code> als „worst layer“ und <code>mean</code> als Durchschnitt.</p>
+      </div>
+      <div class="card">
+        <h3>10. Nächste-Token-Unsicherheit</h3>
+        <div class="math block" data-tex="H(p)=-\sum_v p_v\log p_v,\qquad p=\operatorname{softmax}(z/T)"></div>
+        <p>Ergänzt die Feature-Space-Novelty um die Unsicherheit des Modells über das nächste Token.</p>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Wichtige Caveats</h2>
+      <ul class="caveats">
+        <li><strong>Full-Space-Grid:</strong> In hohen Dimensionen wird fast jeder Token eine eigene Zelle. Das ist mathematisch korrekt, aber für „Regionen“ oft unbrauchbar. PCA/PQ/k-Means sind die praktischen Alternativen.</li>
+        <li><strong>PCA-Visualisierung:</strong> Die 2D-Voronoi-Flächen sind eine Projektion. Zellgrenzen im vollen Raum können anders aussehen.</li>
+        <li><strong>kNN:</strong> Die Perzentile sind eine Stichprobenschätzung gegen eine gespeicherte Referenzmenge, keine exakte Suche über alle Trainingspunkte. Die Größen stehen in der GUI.</li>
+        <li><strong>Kontext:</strong> Aktivierungen werden in Fenstern mit relativen Positionen berechnet. Ein Token am Fensterrand hat weniger Kontext als in der Mitte.</li>
+        <li><strong>Val-Split:</strong> Der Holdout wird nicht trainiert, aber seine Aktivierungen werden mit demselben Modell berechnet. Er dient zur Kalibrierung „bekannt vs. unbekannt“.</li>
+        <li><strong>Score ist keine Wahrheit:</strong> Der Composite-Score ist eine Heuristik. Die Einzelkomponenten sind oft aussagekräftiger; deshalb zeigt die GUI sie alle.</li>
+      </ul>
+    </div>
+  </section>
+</main>
+
+<div id="tooltip" class="tooltip hidden"></div>
+<footer>
+  <span>Text: Friedrich Nietzsche, „Also sprach Zarathustra“ (Project Gutenberg / public domain).</span>
+  <span>Lokal, offline, ohne externe CDNs. Formeln: Temml.</span>
+</footer>
+</body>
+</html>

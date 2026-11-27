@@ -1,0 +1,14 @@
+{
+  "mode": "kmeans",
+  "space": "residual",
+  "layer": 1,
+  "n_bins": 0,
+  "n_clusters": 64,
+  "grid_dims": 8,
+  "n_train": 9109,
+  "kmeans_clusters": 64,
+  "kmeans_dims": 8,
+  "kmeans_iterations": 8,
+  "stats_fingerprint": "76d0ec8d48ec45b0",
+  "config_key": "c2c2c658bb5d1ff9"
+}

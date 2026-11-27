@@ -1,0 +1,310 @@
+from __future__ import annotations
+
+import json
+import mimetypes
+import socket
+import threading
+import time
+import traceback
+import urllib.parse
+import webbrowser
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+from .clustering import cluster_sweep
+from .pipeline import Runtime
+from .tokenizer import load_token_data
+from .utils import jsonable, read_json
+
+
+ROOT = Path(__file__).resolve().parent.parent
+STATIC_DIR = ROOT / "static"
+
+
+def _find_free_port(host: str, preferred: int) -> int:
+    for port in [preferred] + list(range(preferred + 1, preferred + 25)):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                s.bind((host, port))
+                return port
+        except OSError:
+            continue
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind((host, 0))
+        return int(s.getsockname()[1])
+
+
+class AppHandler(BaseHTTPRequestHandler):
+    server_version = "ZarathustraFeatureLab/1.0"
+    runtime: Runtime  # assigned on subclass
+
+    # ------------------------------------------------------------------ http
+    def log_message(self, fmt: str, *args: Any) -> None:
+        # Keep the terminal readable; the pipeline has its own log.
+        return
+
+    def _send_json(self, data: Any, status: int = 200) -> None:
+        payload = json.dumps(jsonable(data), ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def _send_error_json(self, error: str, status: int = 500) -> None:
+        self._send_json({"error": error}, status=status)
+
+    def _read_json_body(self) -> Dict[str, Any]:
+        length = int(self.headers.get("Content-Length", "0") or 0)
+        if length <= 0:
+            return {}
+        raw = self.rfile.read(length)
+        return json.loads(raw.decode("utf-8"))
+
+    def _query(self) -> Dict[str, list[str]]:
+        parsed = urllib.parse.urlparse(self.path)
+        return urllib.parse.parse_qs(parsed.query)
+
+    def _qstr(self, q: Dict[str, list[str]], key: str, default: Optional[str] = None) -> Optional[str]:
+        vals = q.get(key)
+        return vals[0] if vals else default
+
+    def _qint(self, q: Dict[str, list[str]], key: str, default: int) -> int:
+        try:
+            return int(self._qstr(q, key, str(default)))
+        except Exception:
+            return default
+
+    # ------------------------------------------------------------------ GET
+    def do_GET(self) -> None:  # noqa: N802
+        try:
+            parsed = urllib.parse.urlparse(self.path)
+            path = parsed.path
+            q = self._query()
+            if path == "/" or path == "/index.html":
+                self._serve_static("index.html")
+                return
+            if path.startswith("/static/"):
+                self._serve_static(path[len("/static/") :])
+                return
+            if path == "/api/status":
+                self._send_json(self.runtime.status())
+                return
+            if path == "/api/config":
+                self._send_json(self.runtime.config.to_dict())
+                return
+            if path == "/api/dataset":
+                self._send_json(self._dataset_payload())
+                return
+            if path == "/api/training":
+                self._send_json(self._training_payload())
+                return
+            if path == "/api/spaces":
+                self._send_json(self.runtime.space_list())
+                return
+            if path == "/api/space":
+                space = self._qstr(q, "space", "residual") or "residual"
+                layer = self._qint(q, "layer", 1)
+                mode = self._qstr(q, "mode")
+                n_bins = self._qint(q, "n_bins", self.runtime.config.clustering.n_bins)
+                self._send_json(self.runtime.space_details(space, layer, mode=mode, n_bins=n_bins))
+                return
+            if path == "/api/space/points":
+                space = self._qstr(q, "space", "residual") or "residual"
+                layer = self._qint(q, "layer", 1)
+                sample = self._qint(q, "sample", 5000)
+                mode = self._qstr(q, "mode")
+                n_bins = self._qint(q, "n_bins", self.runtime.config.clustering.n_bins)
+                self._send_json(
+                    self.runtime.space_points(
+                        space, layer, sample=sample, mode=mode, n_bins=n_bins
+                    )
+                )
+                return
+            if path == "/api/space/raw_points":
+                space = self._qstr(q, "space", "residual") or "residual"
+                layer = self._qint(q, "layer", 1)
+                dim_x = self._qint(q, "dim_x", 0)
+                dim_y = self._qint(q, "dim_y", 1)
+                sample = self._qint(q, "sample", 5000)
+                self._send_json(
+                    self.runtime.raw_points(space, layer, dim_x=dim_x, dim_y=dim_y, sample=sample)
+                )
+                return
+            if path == "/api/token":
+                space = self._qstr(q, "space", "residual") or "residual"
+                layer = self._qint(q, "layer", 1)
+                index = self._qint(q, "index", 0)
+                mode = self._qstr(q, "mode")
+                n_bins = self._qint(q, "n_bins", self.runtime.config.clustering.n_bins)
+                self._send_json(
+                    self.runtime.token_detail(space, layer, index, mode=mode, n_bins=n_bins)
+                )
+                return
+            if path == "/api/sweep":
+                space = self._qstr(q, "space", "residual") or "residual"
+                layer = self._qint(q, "layer", 1)
+                mode = self._qstr(q, "mode", "pca") or "pca"
+                self.runtime.ensure_loaded()
+                self._send_json(
+                    cluster_sweep(
+                        self.runtime.config,
+                        self.runtime.stats_index,
+                        space,
+                        layer,
+                        mode=mode,
+                        log=self.runtime.state.log,
+                    )
+                )
+                return
+            if path == "/api/artifacts":
+                self._send_json(self.runtime.status().get("artifacts", {}))
+                return
+            if path == "/api/health":
+                self._send_json({"ok": True, "ready": self.runtime.ready})
+                return
+            self._send_error_json("Not found", status=404)
+        except Exception:
+            self._send_error_json(traceback.format_exc(), status=500)
+
+    # ----------------------------------------------------------------- POST
+    def do_POST(self) -> None:  # noqa: N802
+        try:
+            parsed = urllib.parse.urlparse(self.path)
+            path = parsed.path
+            body = self._read_json_body()
+            if path == "/api/config":
+                patch = body.get("patch", {})
+                action = body.get("action", "clusters")
+                result = self.runtime.apply_patch(patch, action=action)
+                self._send_json({"ok": True, **result, "status": self.runtime.status()})
+                return
+            if path == "/api/start":
+                action = body.get("action", "load")
+                if action == "retrain":
+                    started = self.runtime.start_pipeline(retrain=True)
+                elif action == "refresh":
+                    started = self.runtime.start_pipeline(retrain=False, refresh_data=True)
+                else:
+                    mode = self.runtime.start_or_load()
+                    self._send_json({"ok": True, "mode": mode, "status": self.runtime.status()})
+                    return
+                self._send_json({"ok": True, "started": started, "status": self.runtime.status()})
+                return
+            if path == "/api/generate":
+                prompt = str(body.get("prompt", ""))
+                max_tokens = int(body.get("max_tokens", 30))
+                temperature = float(body.get("temperature", 0.9))
+                top_k = int(body.get("top_k", 40))
+                seed = int(body.get("seed", 42))
+                evaluate_only = bool(body.get("evaluate_only", False))
+                result = self.runtime.generate(
+                    prompt,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                    top_k=top_k,
+                    seed=seed,
+                    evaluate_only=evaluate_only,
+                )
+                self._send_json(result)
+                return
+            if path == "/api/shutdown":
+                self._send_json({"ok": True})
+                threading.Thread(target=self.server.shutdown, daemon=True).start()
+                return
+            self._send_error_json("Not found", status=404)
+        except Exception:
+            self._send_error_json(traceback.format_exc(), status=500)
+
+    # --------------------------------------------------------------- static
+    def _serve_static(self, relative: str) -> None:
+        relative = urllib.parse.unquote(relative)
+        target = (STATIC_DIR / relative).resolve()
+        try:
+            target.relative_to(STATIC_DIR.resolve())
+        except ValueError:
+            self._send_error_json("Forbidden", status=403)
+            return
+        if not target.exists() or not target.is_file():
+            self._send_error_json("Not found", status=404)
+            return
+        mime, _ = mimetypes.guess_type(str(target))
+        data = target.read_bytes()
+        ctype = mime or "application/octet-stream"
+        if ctype.startswith("text/") or "javascript" in ctype or ctype in {"application/json", "application/xml"}:
+            ctype += "; charset=utf-8"
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    # ------------------------------------------------------------- payloads
+    def _dataset_payload(self) -> Dict[str, Any]:
+        run_dir = self.runtime.run_dir
+        dataset = read_json(run_dir / "dataset.json", default={})
+        token_meta = read_json(run_dir / "token_meta.json", default={})
+        paragraphs = read_json(run_dir / "paragraphs.json", default=[])
+        tokenizer_info: Dict[str, Any] = {}
+        try:
+            self.runtime.ensure_loaded()
+            sample_text = "Also sprach Zarathustra: Der Mensch ist ein Seil, geknüpft zwischen Tier und Übermensch."
+            enc = self.runtime.tokenizer.encode(sample_text, add_special_tokens=False)
+            tokenizer_info = {
+                "vocab_size": self.runtime.tokenizer.get_vocab_size(),
+                "sample_text": sample_text,
+                "sample_ids": enc.ids[:80],
+                "sample_tokens": [
+                    self.runtime.tokenizer.decode([i], skip_special_tokens=False)
+                    for i in enc.ids[:80]
+                ],
+            }
+        except Exception:
+            tokenizer_info = {}
+        return {
+            "dataset": jsonable(dataset),
+            "tokens": jsonable(token_meta),
+            "paragraphs_preview": paragraphs[:8],
+            "tokenizer": jsonable(tokenizer_info),
+        }
+
+    def _training_payload(self) -> Dict[str, Any]:
+        run_dir = self.runtime.run_dir
+        return {
+            "history": read_json(run_dir / "training_history.json", default={}),
+            "model_meta": read_json(run_dir / "model_meta.json", default={}),
+            "checkpoints": [
+                {"name": p.name, "size": p.stat().st_size}
+                for p in [run_dir / "model_best.pt", run_dir / "model_last.pt"]
+                if p.exists()
+            ],
+        }
+
+
+def run_server(runtime: Runtime, host: str, port: int, open_browser: bool = True) -> None:
+    port = _find_free_port(host, port)
+    handler = type("BoundAppHandler", (AppHandler,), {"runtime": runtime})
+    httpd = ThreadingHTTPServer((host, port), handler)
+    httpd.daemon_threads = True
+    url = f"http://{host}:{port}/"
+    print(f"\n[zarathustra] GUI: {url}\n", flush=True)
+    if open_browser:
+        def _open() -> None:
+            time.sleep(0.8)
+            try:
+                webbrowser.open(url)
+            except Exception:
+                pass
+
+        threading.Thread(target=_open, daemon=True).start()
+    try:
+        httpd.serve_forever(poll_interval=0.4)
+    except KeyboardInterrupt:
+        print("\n[zarathustra] beende Server ...", flush=True)
+    finally:
+        httpd.server_close()

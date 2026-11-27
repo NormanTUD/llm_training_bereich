@@ -1,0 +1,12 @@
+{
+  "mode": "full",
+  "space": "mlp",
+  "layer": 1,
+  "n_bins": 4,
+  "n_clusters": 9091,
+  "grid_dims": 128,
+  "n_train": 9109,
+  "elapsed": 0.08988833427429199,
+  "stats_fingerprint": "76d0ec8d48ec45b0",
+  "config_key": "26171f5cdcb8047a"
+}

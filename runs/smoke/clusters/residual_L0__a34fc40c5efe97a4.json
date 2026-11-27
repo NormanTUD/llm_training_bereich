@@ -1,0 +1,12 @@
+{
+  "mode": "full",
+  "space": "residual",
+  "layer": 0,
+  "n_bins": 4,
+  "n_clusters": 6003,
+  "grid_dims": 64,
+  "n_train": 9109,
+  "elapsed": 0.05951285362243652,
+  "stats_fingerprint": "76d0ec8d48ec45b0",
+  "config_key": "a34fc40c5efe97a4"
+}

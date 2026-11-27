@@ -1,0 +1,47 @@
+{
+  "mode": "pq",
+  "space": "residual",
+  "layer": 1,
+  "n_bins": 0,
+  "n_clusters": 6836,
+  "grid_dims": 64,
+  "n_train": 9109,
+  "pq_blocks": 8,
+  "pq_codebook_size": 16,
+  "block_dims": [
+    [
+      0,
+      8
+    ],
+    [
+      8,
+      16
+    ],
+    [
+      16,
+      24
+    ],
+    [
+      24,
+      32
+    ],
+    [
+      32,
+      40
+    ],
+    [
+      40,
+      48
+    ],
+    [
+      48,
+      56
+    ],
+    [
+      56,
+      64
+    ]
+  ],
+  "stats_fingerprint": "76d0ec8d48ec45b0",
+  "config_key": "300f266c888a91eb"
+}

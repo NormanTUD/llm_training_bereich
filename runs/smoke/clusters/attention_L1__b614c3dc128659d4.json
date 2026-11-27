@@ -1,0 +1,11 @@
+{
+  "mode": "pca",
+  "space": "attention",
+  "layer": 1,
+  "n_bins": 6,
+  "n_clusters": 666,
+  "grid_dims": 4,
+  "n_train": 9109,
+  "stats_fingerprint": "76d0ec8d48ec45b0",
+  "config_key": "b614c3dc128659d4"
+}

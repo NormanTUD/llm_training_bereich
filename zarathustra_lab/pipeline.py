@@ -56,6 +56,7 @@ from .tokenizer import (
 )
 from .train import load_best_model, train_model
 from .utils import (
+    StopRequested,
     ensure_dir,
     format_bytes,
     get_device,
@@ -228,6 +229,10 @@ class Runtime:
         self.ready = False
         self.full_artifacts_valid = False
         self.model_ready = False
+        self.stop_event = threading.Event()
+        self.live_stop_event = threading.Event()
+        self.stopped = False
+        self.stop_requested = False
         self.device = get_device(config.train.device)
         self.tokenizer = None
         self.token_data: Optional[Dict[str, Any]] = None
@@ -263,6 +268,28 @@ class Runtime:
 
     def is_running(self) -> bool:
         return bool(self.pipeline_thread and self.pipeline_thread.is_alive())
+
+    def request_stop(self) -> Dict[str, Any]:
+        with self.lock:
+            live_running = self.live_thread is not None and self.live_thread.is_alive()
+            if not self.is_running() and not live_running:
+                return {
+                    "ok": False,
+                    "message": "Es läuft gerade kein Training und kein Live-Build.",
+                    "status": self.status(),
+                }
+            self.stop_requested = True
+            self.stop_event.set()
+            self.live_stop_event.set()
+            self.state.log(
+                "Stop angefordert. Der aktuelle Schritt/Fenster wird noch beendet, "
+                "danach bricht der Lauf ab."
+            )
+            return {
+                "ok": True,
+                "message": "Stop angefordert. Warte auf den aktuellen Schritt.",
+                "status": self.status(),
+            }
 
     def _require_ready(self) -> None:
         if not self.ready:
@@ -396,6 +423,22 @@ class Runtime:
             title = "Pipeline-Fehler."
             detail = "Ein Schritt ist fehlgeschlagen; die Artefakte sind unvollständig."
             actionable = "Öffne den Pipeline-Tab und lies den Fehler im Log. Behebe die Ursache und starte den Lauf erneut."
+        elif self.stopped:
+            title = "Lauf gestoppt."
+            detail = (
+                "Der Lauf wurde auf deinen Wunsch beendet. Ein Checkpoint ist geladen; "
+                "die restlichen Feature-Space-Artefakte fehlen."
+            )
+            if self.live_ready:
+                detail += (
+                    f" Live-Scores von Step {self.live_meta.get('checkpoint_step')} "
+                    "bleiben verfügbar."
+                )
+            actionable = (
+                "Der Generator funktioniert mit dem geladenen Checkpoint. "
+                "Starte einen neuen Lauf für volle Scores, berechne einen Live-Feature-Space "
+                "oder speichere das Modell in der Modellbibliothek."
+            )
         elif live_running:
             title = "Live-Feature-Space wird berechnet."
             detail = (
@@ -504,6 +547,8 @@ class Runtime:
             "live_ready": self.live_ready,
             "live_running": live_running,
             "live_error": bool(live_snap.get("error")),
+            "stopped": self.stopped,
+            "stop_requested": self.stop_requested,
             "live_stage": live_stage,
             "live_message": live_message,
             "live_tokens": self.live_meta.get("sample_tokens"),
@@ -520,7 +565,7 @@ class Runtime:
         }
 
     def _maybe_start_live_build(self, path: Path, step: int) -> None:
-        if not self.config.live.enabled:
+        if not self.config.live.enabled or self.stop_event.is_set():
             return
         self.live_checkpoint_count += 1
         every = max(1, int(self.config.live.auto_every_checkpoint))
@@ -542,6 +587,7 @@ class Runtime:
                     "Live-Feature-Space: ein Build läuft bereits; der neue Build wird uebersprungen."
                 )
                 return False
+            self.live_stop_event.clear()
             build_id = (
                 f"{label or ('full' if full else 'sample')}_"
                 f"{step if step is not None else 'loaded'}_{int(time.time())}"
@@ -582,6 +628,7 @@ class Runtime:
                 checkpoint_step=step,
                 state=self.live_state,
                 log=self.live_state.log,
+                stop_event=self.live_stop_event,
             )
             with self.live_lock:
                 self.live_config = result["config"]
@@ -599,6 +646,12 @@ class Runtime:
                 f"{'alle' if full else 'Stichprobe'}, Step {step}."
             )
             prune_live_builds(self.config, build_dir.name)
+        except StopRequested:
+            self.live_state.stage = "idle"
+            self.live_state.message = "Live-Feature-Space gestoppt."
+            self.live_state.error = None
+            self.live_state.finished_at = time.time()
+            self.state.log("Live-Feature-Space gestoppt.")
         except Exception:  # noqa: BLE001
             err = traceback.format_exc()
             self.live_state.fail(err)
@@ -620,6 +673,9 @@ class Runtime:
                 self.state.log(f"Laden fehlgeschlagen: {exc}")
         self.ready = False
         self.full_artifacts_valid = False
+        self.stopped = False
+        self.stop_requested = False
+        self.stop_event.clear()
         self.model_ready = self.model is not None
         self.state.stage = "idle"
         self.state.stage_progress = 0.0
@@ -675,6 +731,10 @@ class Runtime:
             self.ready = False
             self.full_artifacts_valid = False
             self.model_ready = False
+            self.stopped = False
+            self.stop_requested = False
+            self.stop_event.clear()
+            self.live_stop_event.clear()
             try:
                 (self.run_dir / "ready.json").unlink()
             except FileNotFoundError:
@@ -694,6 +754,36 @@ class Runtime:
             )
             self.pipeline_thread.start()
             return True
+
+    def _handle_stopped(self, message: str) -> None:
+        self.state.log(message)
+        self.ready = False
+        self.full_artifacts_valid = False
+        self.stopped = True
+        self.stop_requested = False
+        self.stop_event.clear()
+        try:
+            model, payload = load_best_model(self.config, self.device)
+            model.set_mlp_mode(self.config.activations.mlp_mode)
+            with self.model_lock:
+                self.model = model
+                self.model_ready = True
+                self.model_step = (
+                    int(payload.get("step"))
+                    if payload.get("step") is not None
+                    else self.model_step
+                )
+                self.model_val_loss = payload.get("val_loss")
+                self.model_source = "model_best.pt"
+        except Exception as exc:  # noqa: BLE001
+            self.state.log(f"Stop: Checkpoint konnte nicht geladen werden: {exc}")
+        if self.state.stage in self.state.stage_status:
+            self.state.stage_status[self.state.stage] = "done"
+        self.state.stage = "idle"
+        self.state.stage_progress = 0.0
+        self.state.message = message
+        self.state.error = None
+        self.state.finished_at = time.time()
 
     def _pipeline_worker(self, retrain: bool, refresh_data: bool) -> None:
         try:
@@ -745,6 +835,7 @@ class Runtime:
                     self.device,
                     state=self.state,
                     on_checkpoint=self._on_checkpoint,
+                    stop_event=self.stop_event,
                 )
                 write_json(
                     self.run_dir / "model_meta.json",
@@ -771,12 +862,26 @@ class Runtime:
                 "Modell geladen: der Generator ist ab jetzt nutzbar, "
                 "auch wenn Cluster/Metriken noch berechnet werden."
             )
+            if self.stop_event.is_set():
+                self._handle_stopped(
+                    "Lauf gestoppt. Checkpoint geladen; Aktivierungen/Cluster/Metriken "
+                    "wurden nicht abgeschlossen."
+                )
+                return
             if cfg.live.enabled and (
                 not self.live_ready
                 or (self.model_step is not None and self.live_meta.get("checkpoint_step") != self.model_step)
             ):
+                selected = (
+                    "model_last.pt"
+                    if cfg.train.checkpoint_selection == "last"
+                    else "model_best.pt"
+                )
+                selected_path = self.run_dir / selected
+                if not selected_path.exists():
+                    selected_path = self.run_dir / "model_best.pt"
                 self._start_live_build(
-                    checkpoint_path=self.run_dir / "model_best.pt",
+                    checkpoint_path=selected_path,
                     step=self.model_step,
                     full=False,
                     label="sample",
@@ -791,6 +896,7 @@ class Runtime:
                 cfg.activation_fingerprint(),
                 state=self.state,
                 log=self.state.log,
+                stop_event=self.stop_event,
             )
 
             self.state.set_stage("stats", "Statistik, PCA, kNN ...", 0.0)
@@ -800,6 +906,7 @@ class Runtime:
                 stats_fingerprint(cfg),
                 state=self.state,
                 log=self.state.log,
+                stop_event=self.stop_event,
             )
 
             self.state.set_stage("clusters", "Voronoi-Cluster bauen ...", 0.0)
@@ -807,7 +914,11 @@ class Runtime:
 
             self.state.set_stage("metrics", "Novelty-Metriken ...", 0.0)
             self.metrics_index = compute_metrics_artifacts(
-                cfg, token_data, state=self.state, log=self.state.log
+                cfg,
+                token_data,
+                state=self.state,
+                log=self.state.log,
+                stop_event=self.stop_event,
             )
 
             write_json(
@@ -825,6 +936,8 @@ class Runtime:
             self.ensure_loaded(force=True)
             self.state.finish("Bereit.")
             self.state.log("Pipeline abgeschlossen.")
+        except StopRequested as exc:
+            self._handle_stopped(str(exc) or "Lauf gestoppt.")
         except Exception:  # noqa: BLE001
             err = traceback.format_exc()
             self._last_error = err
@@ -850,6 +963,8 @@ class Runtime:
         specs = self.specs()
         models: Dict[Tuple[str, int], Any] = {}
         for i, spec in enumerate(specs):
+            if self.stop_event.is_set():
+                raise StopRequested("Cluster-Berechnung gestoppt.")
             space, layer = spec["space"], int(spec["layer"])
             if state is not None:
                 state.update(
@@ -1234,6 +1349,8 @@ class Runtime:
         }
         snap["model_step"] = self.model_step
         snap["model_source"] = self.model_source
+        snap["stopped"] = self.stopped
+        snap["stop_requested"] = self.stop_requested
         snap["device"] = str(self.device)
         snap["run_dir"] = str(self.run_dir)
         snap["config"] = jsonable(self.config.to_dict())

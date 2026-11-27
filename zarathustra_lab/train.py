@@ -77,6 +77,7 @@ def train_model(
     device: torch.device,
     state: Any = None,
     on_checkpoint: Optional[Callable[[Path, int, Optional[float]], None]] = None,
+    stop_event: Any = None,
 ) -> Dict[str, Any]:
     cfg = config.train
     run_dir = ensure_dir(config.data.run_dir)
@@ -117,6 +118,7 @@ def train_model(
     last_val: Optional[float] = None
     last_lr = cfg.learning_rate
     stopped_early = False
+    stopped = False
 
     _log(
         state,
@@ -126,6 +128,10 @@ def train_model(
     )
 
     for step in range(1, cfg.max_steps + 1):
+        if stop_event is not None and stop_event.is_set():
+            stopped = True
+            _log(state, f"Training: Stop angefordert bei Schritt {step}. Breche ab.")
+            break
         lr = lr_at(step)
         last_lr = lr
         for group in optimizer.param_groups:
@@ -274,6 +280,7 @@ def train_model(
         "best_train_loss": best_train,
         "last_val_loss": last_val,
         "stopped_early": stopped_early,
+        "stopped": stopped,
         "elapsed": time.time() - start_time,
         "history": history,
         "device": str(device),
@@ -291,9 +298,11 @@ def train_model(
 
 def load_best_model(config: Config, device: torch.device) -> Tuple[TinyGPT, Dict[str, Any]]:
     run_dir = Path(config.data.run_dir)
-    path = run_dir / "model_best.pt"
+    preferred = "model_last.pt" if config.train.checkpoint_selection == "last" else "model_best.pt"
+    fallback = "model_best.pt" if preferred == "model_last.pt" else "model_last.pt"
+    path = run_dir / preferred
     if not path.exists():
-        path = run_dir / "model_last.pt"
+        path = run_dir / fallback
     if not path.exists():
         raise FileNotFoundError(f"Kein Modell-Checkpoint gefunden in {run_dir}")
     model, payload = load_model(path, device=device)

@@ -17,6 +17,7 @@ from .stats import (
     split_indices,
 )
 from .utils import (
+    StopRequested,
     chunk_ranges,
     ensure_dir,
     percentile_rank,
@@ -349,6 +350,7 @@ def compute_metrics_artifacts(
     token_data: Dict[str, Any],
     state: Any = None,
     log=print,
+    stop_event: Any = None,
 ) -> Dict[str, Any]:
     run_dir = ensure_dir(config.data.run_dir)
     metrics_dir = ensure_dir(run_dir / "metrics")
@@ -371,6 +373,8 @@ def compute_metrics_artifacts(
     t0 = time.time()
 
     for si, spec in enumerate(specs):
+        if stop_event is not None and stop_event.is_set():
+            raise StopRequested("Metrik-Berechnung gestoppt.")
         space, layer = spec["space"], spec["layer"]
         cm = scorer.cluster_model(space, layer)
         log(f"Metriken: {space} L{layer} ...")

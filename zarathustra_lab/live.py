@@ -14,7 +14,7 @@ from .clustering import get_or_build_cluster
 from .config import Config
 from .metrics import Scorer, compute_metrics_artifacts
 from .stats import compute_stats
-from .utils import ensure_dir, now_iso, write_json
+from .utils import StopRequested, ensure_dir, now_iso, write_json
 
 
 def _stats_fingerprint(cfg: Config, prefix: str) -> str:
@@ -69,6 +69,7 @@ def build_live_feature_space(
     checkpoint_step: Optional[int],
     state: Any = None,
     log=print,
+    stop_event: Any = None,
 ) -> Dict[str, Any]:
     build_dir = ensure_dir(build_dir)
     live_token_data, start, _ = _sample(main_config, token_data, full)
@@ -92,6 +93,8 @@ def build_live_feature_space(
         ).encode("utf-8")
     ).hexdigest()[:20]
 
+    if stop_event is not None and stop_event.is_set():
+        raise StopRequested("Live-Feature-Space gestoppt.")
     if state is not None:
         state.update(
             stage="live",
@@ -114,7 +117,10 @@ def build_live_feature_space(
         fingerprint,
         state=state,
         log=log,
+        stop_event=stop_event,
     )
+    if stop_event is not None and stop_event.is_set():
+        raise StopRequested("Live-Feature-Space gestoppt.")
     stats_fp = _stats_fingerprint(live_cfg, fingerprint)
     stats_index = compute_stats(
         live_cfg,
@@ -122,10 +128,13 @@ def build_live_feature_space(
         stats_fp,
         state=state,
         log=log,
+        stop_event=stop_event,
     )
 
     specs = act_index.get("specs", [])
     for i, spec in enumerate(specs):
+        if stop_event is not None and stop_event.is_set():
+            raise StopRequested("Live-Feature-Space gestoppt.")
         space, layer = str(spec["space"]), int(spec["layer"])
         if state is not None:
             state.update(
@@ -143,8 +152,10 @@ def build_live_feature_space(
             log=log,
         )
 
+    if stop_event is not None and stop_event.is_set():
+        raise StopRequested("Live-Feature-Space gestoppt.")
     metrics_index = compute_metrics_artifacts(
-        live_cfg, live_token_data, state=state, log=log
+        live_cfg, live_token_data, state=state, log=log, stop_event=stop_event
     )
     scorer = Scorer(live_cfg)
 

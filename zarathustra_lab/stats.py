@@ -11,6 +11,7 @@ import torch
 from .activations import load_activation, load_activation_index
 from .config import Config
 from .utils import (
+    StopRequested,
     chunk_ranges,
     effective_sample_size,
     ensure_dir,
@@ -251,6 +252,7 @@ def compute_stats(
     fingerprint: str,
     state: Any = None,
     log=print,
+    stop_event: Any = None,
 ) -> Dict[str, Any]:
     run_dir = ensure_dir(config.data.run_dir)
     stats_dir = ensure_dir(run_dir / "stats")
@@ -281,6 +283,8 @@ def compute_stats(
     out_specs: List[Dict[str, Any]] = []
     t0 = time.time()
     for si, spec in enumerate(specs):
+        if stop_event is not None and stop_event.is_set():
+            raise StopRequested("Statistik-Berechnung gestoppt.")
         space, layer, dim = spec["space"], spec["layer"], spec["dim"]
         X = load_activation(config, space, layer, mmap_mode="r")
         rng = np.random.default_rng(config.activations.seed + si * 101 + layer)

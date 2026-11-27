@@ -234,18 +234,31 @@ absichtlich konservativ, kann aber thematisch anders sein als der Anfang.
 
 ## Modell und Tokenizer
 
-Default (bewusst klein):
+Default (CPU-tauglich, aber auf Memorieren des Beispielsatzes ausgelegt):
 
-- 2 Transformer-Blöcke
-- `d_model = 64`, 4 Heads, `d_ff = 256`
-- Kontext 64 Tokens
+- 3 Transformer-Blöcke
+- `d_model = 128`, 4 Heads, `d_ff = 512`
+- Kontext 128 Tokens
 - BPE-Vokabular 2048
-- Batch 16, 800 Schritte, AdamW, Cosine-Schedule
-- Dropout 0.1
+- Batch 32, 3000 Schritte, AdamW, Cosine-Schedule
+- Dropout 0.0, `patience = 0` (kein vorzeitiges Early Stopping)
+- Aktives Checkpoint: `last` (das fertig trainierte Modell; `best` ist weiter
+  über die Modellbibliothek ladbar)
+- Val-Anteil 8%
 
-Das reicht, um Struktur zu lernen, aber nicht für saubere Prosa. Für bessere
-Texte erhöhe `model.d_model`, `model.n_layers`, `train.max_steps` und ggf.
-`model.context_length`. Für schnelle Experimente hilft `--quick --train`.
+Diese Defaults sind bewusst größer als der frühere Mini-Smoke-Test. Ziel ist,
+dass das Modell den Beispielsatz
+
+> „Der Mensch ist ein Seil, geknüpft zwischen Tier und Übermensch …“
+
+aus dem Training reproduzieren kann. Auf einer CPU kann der erste volle Lauf
+lange dauern (je nach Last und Kernen deutlich über 30 Minuten). Du kannst ihn
+jederzeit über **„Stoppen“** beenden. Der letzte/beste Checkpoint bleibt
+erhalten.
+
+Für schnelle Experimente nimm `--quick --train`. Für bessere Texte erhöhe
+`model.d_model`, `model.n_layers`, `train.max_steps` und ggf.
+`model.context_length`.
 
 Die Byte-Level-BPE kann einzelne Tokens mitten in einem UTF-8-Zeichen haben.
 Die GUI zeigt deshalb pro Token ggf. eine leere Zelle und den vollständigen
@@ -551,6 +564,8 @@ Zeigt Stage-Fortschritt, Gesamtfortschritt, Logs, Laufzeit und Artefaktgröße.
 Das Training startet **nicht automatisch**: Du klickst „Training starten“,
 „Vorhandenes laden“ oder „Neu trainieren“. Während des Trainings läuft hier
 eine Live-Loss-Kurve mit Step, Train/Val-Loss, Learning Rate und Laufzeit mit.
+Mit **„Stoppen“** kannst du Training und laufende Live-Builds kooperativ
+beenden; der aktuelle Schritt wird noch abgeschlossen, dann bricht der Lauf ab.
 Zusätzlich gibt es:
 
 - eine **Readiness-Box** mit Titel, Erklärung und konkreter Handlungsanweisung
@@ -796,6 +811,9 @@ Der Text ist gemeinfrei.
 ### Training ist zu langsam
 
 - `--quick --train` für einen Smoke-Test.
+- Im Pipeline-Tab **„Stoppen“** drücken; der aktuelle Schritt wird noch beendet.
+- `train.eval_interval` erhöhen, damit seltener Checkpoints/Live-Builds laufen.
+- `live.sample_tokens` reduzieren, damit Live-Builds schneller sind.
 - `--max-chars 50000` für einen kleineren Korpus.
 - `--steps 300` für weniger Schritte.
 - `--n-layers 1 --d-model 48 --context-length 32` für ein winziges Modell.

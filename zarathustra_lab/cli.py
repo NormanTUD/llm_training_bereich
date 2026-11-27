@@ -7,10 +7,10 @@ import threading
 import time
 from pathlib import Path
 
-from .config import Config
+from .config import CONFIG_REVISION, Config
 from .pipeline import Runtime, State
 from .server import run_server
-from .utils import ensure_dir, write_json
+from .utils import ensure_dir, read_json, write_json
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -102,7 +102,16 @@ def main(argv: list[str] | None = None) -> int:
         base = Config()
         run_dir = Path(args.run_dir) if args.run_dir else Path(base.data.run_dir)
         cfg_path = run_dir / "config.json"
-        config = Config.load(cfg_path) if cfg_path.exists() else base
+        config = base
+        if cfg_path.exists():
+            raw = read_json(cfg_path, default={})
+            if raw.get("_revision") == CONFIG_REVISION:
+                config = Config.load(cfg_path)
+            else:
+                print(
+                    "[zarathustra] Vorhandene config.json hat eine aeltere Revision; "
+                    "nutze die neuen Defaults. Alte Einstellungen ggf. per --config laden."
+                )
     config = apply_args(config, args)
     ensure_dir(config.data.run_dir)
     config.save(Path(config.data.run_dir) / "config.json")

@@ -13,6 +13,8 @@ from .config import Config
 from .utils import ensure_dir, read_json, write_json
 
 
+CLEAN_REVISION = 2
+
 START_RE = re.compile(
     r"\*\*\*\s*START OF (?:THE|THIS) PROJECT GUTENBERG EBOOK[^\n]*\*\*\*",
     re.IGNORECASE,
@@ -75,6 +77,14 @@ def clean_gutenberg(text: str) -> str:
         )
 
     text = TAG_RE.sub("", text)
+    # Remove the table of contents, which otherwise dominates the beginning
+    # and makes small models repeat "Von der ..." instead of learning prose.
+    toc = re.search(r"Inhaltsverzeichnis", text, re.IGNORECASE)
+    if toc:
+        body = re.search(r"^Erster Theil\s*$", text[toc.end() :], re.MULTILINE)
+        if body:
+            body_start = toc.end() + body.start()
+            text = text[: toc.start()] + text[body_start:]
     text = WHITESPACE_RE.sub("\n", text)
     text = MULTI_BLANK_RE.sub("\n\n", text)
     text = "\n".join(line.rstrip() for line in text.split("\n"))
@@ -125,10 +135,14 @@ def ensure_dataset(config: Config, log=print, refresh: bool = False) -> Dict[str
     text_path = Path(data_cfg.text_path)
     raw_path = Path(data_cfg.raw_path)
 
-    if refresh and text_path.exists():
-        text_path.unlink()
+    clean_meta_path = text_path.with_suffix(".meta.json")
+    clean_meta = read_json(clean_meta_path, default={})
+    if refresh:
+        for path in [text_path, clean_meta_path]:
+            if path.exists():
+                path.unlink()
 
-    if text_path.exists():
+    if text_path.exists() and clean_meta.get("clean_revision") == CLEAN_REVISION:
         text = text_path.read_text(encoding="utf-8")
         log(f"Daten: lokale Datei {text_path} geladen ({len(text)} Zeichen).")
     elif raw_path.exists():
@@ -136,13 +150,21 @@ def ensure_dataset(config: Config, log=print, refresh: bool = False) -> Dict[str
         text = clean_gutenberg(raw)
         ensure_dir(text_path.parent)
         text_path.write_text(text, encoding="utf-8")
-        log(f"Daten: {raw_path} bereinigt und als {text_path} gespeichert.")
+        write_json(clean_meta_path, {"clean_revision": CLEAN_REVISION})
+        log(f"Daten: {raw_path} neu bereinigt (Clean-Revision {CLEAN_REVISION}).")
     elif data_cfg.download:
         raw = download_text(config, log=log)
         text = clean_gutenberg(raw)
         ensure_dir(text_path.parent)
         text_path.write_text(text, encoding="utf-8")
+        write_json(clean_meta_path, {"clean_revision": CLEAN_REVISION})
         log(f"Daten: bereinigt und als {text_path} gespeichert.")
+    elif text_path.exists():
+        text = text_path.read_text(encoding="utf-8")
+        log(
+            "Daten: alte bereinigte Datei ohne aktuelle Clean-Revision wird "
+            "verwendet (kein Roh-Text zum Neubereinigen vorhanden)."
+        )
     else:
         raise FileNotFoundError(
             f"Keine Textdatei gefunden. Erwartet: {text_path} oder {raw_path}. "

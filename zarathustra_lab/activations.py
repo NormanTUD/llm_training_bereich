@@ -8,7 +8,7 @@ import numpy as np
 import torch
 
 from .config import Config
-from .utils import ensure_dir, read_json, write_json
+from .utils import StopRequested, ensure_dir, read_json, write_json
 
 
 def space_specs(config: Config) -> List[Dict[str, Any]]:
@@ -70,6 +70,7 @@ def extract_activations(
     fingerprint: str,
     state: Any = None,
     log=print,
+    stop_event: Any = None,
 ) -> Dict[str, Any]:
     run_dir = ensure_dir(config.data.run_dir)
     act_dir = ensure_dir(run_dir / "activations")
@@ -143,6 +144,8 @@ def extract_activations(
         nonlocal processed
         if not batch:
             return
+        if stop_event is not None and stop_event.is_set():
+            raise StopRequested("Aktivierungsextraktion gestoppt.")
         x = torch.as_tensor(
             np.stack([w["window"] for w in batch]), dtype=torch.long, device=device
         )

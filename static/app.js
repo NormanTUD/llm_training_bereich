@@ -209,6 +209,7 @@ function initControls() {
   $("btnLoad").addEventListener("click", () => startAction("load"));
   $("btnRetrain").addEventListener("click", () => applyDraftAndStart("retrain"));
   $("btnRefreshData").addEventListener("click", () => applyDraftAndStart("refresh"));
+  $("btnStop").addEventListener("click", stopRun);
   $("btnLiveSample").addEventListener("click", () => triggerLiveBuild(false));
   $("btnLiveFull").addEventListener("click", () => triggerLiveBuild(true));
   $("btnSaveCheckpoint").addEventListener("click", saveCheckpoint);
@@ -354,7 +355,8 @@ const HP_SCHEMA = [
       { path: "train.weight_decay", label: "Weight Decay", type: "float", min: 0, step: 0.001 },
       { path: "train.warmup_steps", label: "Warmup", type: "int", min: 0 },
       { path: "train.grad_clip", label: "Grad Clip", type: "float", min: 0, step: 0.1 },
-      { path: "train.patience", label: "Patience", type: "int", min: 0 },
+      { path: "train.patience", label: "Patience (0=aus)", type: "int", min: 0 },
+      { path: "train.checkpoint_selection", label: "Aktives Checkpoint", type: "select", options: ["last", "best"] },
       { path: "train.num_threads", label: "CPU-Threads", type: "int", min: 1 },
       { path: "train.log_interval", label: "Log-Intervall", type: "int", min: 1 },
       { path: "train.seed", label: "Train-Seed", type: "int", min: 0 },
@@ -902,14 +904,18 @@ function renderStatus(st) {
   const badge = $("statusBadge");
   badge.textContent = st.error
     ? "error"
-    : st.ready
-      ? "ready"
-      : st.live?.ready
-        ? "live-ready"
-        : st.model_ready
-          ? "model-ready"
-          : st.stage;
-  badge.className = "badge " + (st.error ? "err" : st.ready || st.live?.ready ? "ok" : st.model_ready || st.running ? "warn" : "");
+    : st.stopped
+      ? "stopped"
+      : st.stop_requested
+        ? "stopping"
+        : st.ready
+          ? "ready"
+          : st.live?.ready
+            ? "live-ready"
+            : st.model_ready
+              ? "model-ready"
+              : st.stage;
+  badge.className = "badge " + (st.error ? "err" : st.ready || st.live?.ready ? "ok" : st.stopped || st.stop_requested || st.model_ready || st.running ? "warn" : "");
   $("statusMessage").textContent = st.message || "";
   $("deviceBadge").textContent = `${st.device || "?"} · ${st.run_dir || ""}`;
   $("elapsedBadge").textContent = fmtDuration(st.elapsed);
@@ -988,6 +994,10 @@ function renderStatus(st) {
     if ($(id)) $(id).disabled = busy;
   });
   if ($("btnValidateConfig")) $("btnValidateConfig").disabled = false;
+  if ($("btnStop")) {
+    $("btnStop").disabled = !st.running && !r.live_running;
+    $("btnStop").textContent = st.stop_requested ? "Stop angefordert ..." : "Stoppen";
+  }
   if ($("btnSaveCheckpoint")) $("btnSaveCheckpoint").disabled = !st.model_ready;
   if ($("btnLiveSample")) $("btnLiveSample").disabled = !st.model_ready || !!r.live_running;
   if ($("btnLiveFull")) $("btnLiveFull").disabled = !st.model_ready || !!r.live_running;
@@ -1025,6 +1035,16 @@ function resetReadyViews() {
   if ($("genOverall")) $("genOverall").innerHTML = "";
   if ($("genTable")) $("genTable").innerHTML = "";
   if ($("genFormula")) $("genFormula").innerHTML = `<span class="hint">Noch keine Generierung.</span>`;
+}
+
+async function stopRun() {
+  try {
+    const res = await api("/api/stop", { method: "POST", body: JSON.stringify({}) });
+    toast(res.message || "Stop angefordert.");
+    pollStatus();
+  } catch (err) {
+    toast(String(err.message || err), "error");
+  }
 }
 
 async function startAction(action) {

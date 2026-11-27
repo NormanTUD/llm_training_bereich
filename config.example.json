@@ -23,28 +23,29 @@
     "min_frequency": 2
   },
   "model": {
-    "context_length": 64,
-    "n_layers": 2,
+    "context_length": 128,
+    "n_layers": 3,
     "n_heads": 4,
-    "d_model": 64,
-    "d_ff": 256,
-    "dropout": 0.1,
+    "d_model": 128,
+    "d_ff": 512,
+    "dropout": 0.0,
     "tie_weights": true,
     "init_std": 0.02
   },
   "train": {
     "device": "auto",
-    "batch_size": 16,
-    "max_steps": 800,
+    "batch_size": 32,
+    "max_steps": 3000,
     "eval_interval": 100,
     "eval_batches": 10,
     "learning_rate": 0.0003,
     "weight_decay": 0.01,
     "warmup_steps": 100,
     "grad_clip": 1.0,
-    "patience": 4,
+    "patience": 0,
     "num_threads": 4,
     "log_interval": 20,
+    "checkpoint_selection": "last",
     "quick": false,
     "seed": 42
   },
@@ -123,5 +124,6 @@
     "host": "127.0.0.1",
     "port": 8765,
     "open_browser": true
-  }
+  },
+  "_revision": 2
 }

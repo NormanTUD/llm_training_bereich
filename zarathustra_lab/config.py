@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Type, TypeVar, get_type_hints
 
 
+CONFIG_REVISION = 2
+
 GUTENBERG_URLS = [
     "https://gutenberg.pglaf.org/7/2/0/7205/7205-0.txt",
     "https://mirrors.xmission.com/gutenberg/7/2/0/7205/7205-0.txt",
@@ -41,12 +43,12 @@ class TokenizerConfig:
 
 @dataclass
 class ModelConfig:
-    context_length: int = 64
-    n_layers: int = 2
+    context_length: int = 128
+    n_layers: int = 3
     n_heads: int = 4
-    d_model: int = 64
-    d_ff: int = 256
-    dropout: float = 0.1
+    d_model: int = 128
+    d_ff: int = 512
+    dropout: float = 0.0
     tie_weights: bool = True
     init_std: float = 0.02
 
@@ -54,17 +56,18 @@ class ModelConfig:
 @dataclass
 class TrainConfig:
     device: str = "auto"  # auto | cpu | cuda | mps
-    batch_size: int = 16
-    max_steps: int = 800
+    batch_size: int = 32
+    max_steps: int = 3000
     eval_interval: int = 100
     eval_batches: int = 10
     learning_rate: float = 3e-4
     weight_decay: float = 0.01
     warmup_steps: int = 100
     grad_clip: float = 1.0
-    patience: int = 4
+    patience: int = 0
     num_threads: int = 4
     log_interval: int = 20
+    checkpoint_selection: str = "last"  # best | last
     quick: bool = False
     seed: int = 42
 
@@ -166,8 +169,10 @@ class Config:
     def save(self, path: str | Path) -> None:
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
+        payload = self.to_dict()
+        payload["_revision"] = CONFIG_REVISION
         path.write_text(
-            json.dumps(self.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8"
+            json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8"
         )
 
     @classmethod
@@ -276,6 +281,8 @@ class Config:
             raise ValueError("train.eval_interval und eval_batches muessen >= 1 sein.")
         if tr.num_threads < 1:
             raise ValueError("train.num_threads muss >= 1 sein.")
+        if tr.checkpoint_selection not in {"best", "last"}:
+            raise ValueError("train.checkpoint_selection muss best oder last sein.")
 
         allowed_spaces = {"residual", "attention", "mlp", "logits"}
         a.spaces = list(dict.fromkeys(a.spaces))

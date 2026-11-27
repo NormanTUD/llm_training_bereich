@@ -198,6 +198,9 @@ class AppHandler(BaseHTTPRequestHandler):
                 result = self.runtime.apply_patch(patch, action=action)
                 self._send_json({"ok": True, **result, "status": self.runtime.status()})
                 return
+            if path == "/api/stop":
+                self._send_json(self.runtime.request_stop())
+                return
             if path == "/api/start":
                 action = body.get("action", "load")
                 if action == "train":

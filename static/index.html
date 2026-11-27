@@ -74,6 +74,18 @@
 
     <div class="card">
       <div class="card-head">
+        <h2>Live-Training</h2>
+        <span class="hint" id="liveStageHint"></span>
+      </div>
+      <canvas id="liveLossChart" class="chart"></canvas>
+      <div id="liveMetrics" class="kv"></div>
+      <div class="formula-inline">
+        <div class="math" data-tex="\mathcal{L}_{\text{batch}} = -\frac{1}{T}\sum_{t=1}^{T}\log p_\theta(x_t\mid x_{&lt;t})"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
         <h2>Konfiguration</h2>
         <div class="row gap">
           <button id="btnSaveConfig" class="btn">Config speichern &amp; neu clustern</button>
@@ -323,6 +335,7 @@
           <button id="btnEvaluate" class="btn ghost">Nur analysieren</button>
           <span id="genSpinner" class="spinner hidden"></span>
         </div>
+        <p class="hint" id="genReadiness"></p>
         <p class="hint">
           „Vervollständigen“ generiert Token für Token. „Nur analysieren“ schiebt den
           Prompt durch das Modell und zeigt die Cluster-/Novelty-Werte der Prompt-Tokens.

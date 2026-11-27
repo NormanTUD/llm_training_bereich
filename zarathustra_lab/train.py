@@ -160,7 +160,12 @@ def train_model(
             stage="training",
             stage_progress=step / cfg.max_steps,
             message=f"Training step {step}/{cfg.max_steps}",
-            extra={"step": step, "train_loss": float(np.mean(running_loss[-cfg.log_interval :])), "lr": lr},
+            extra={
+                "step": step,
+                "train_loss": float(np.mean(running_loss[-cfg.log_interval :])),
+                "lr": lr,
+                "elapsed": elapsed,
+            },
         )
 
         should_eval = step % cfg.eval_interval == 0 or step == cfg.max_steps
@@ -190,6 +195,19 @@ def train_model(
                 state,
                 f"Eval: step {step} train={train_avg:.4f} "
                 f"{'val' if have_val else 'train-eval'}={val_loss:.4f}",
+            )
+            _set_state(
+                state,
+                stage="training",
+                stage_progress=step / cfg.max_steps,
+                message=f"Training step {step}/{cfg.max_steps} (eval)",
+                extra={
+                    "step": step,
+                    "train_loss": train_avg,
+                    "val_loss": val_loss,
+                    "lr": lr,
+                    "elapsed": time.time() - start_time,
+                },
             )
             score = val_loss if not math.isnan(val_loss) else train_avg
             if score < best_val - 1e-6:

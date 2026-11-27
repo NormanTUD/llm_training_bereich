@@ -182,7 +182,11 @@ function initTabs() {
       renderMath($(`tab-${tab}`));
       if (tab === "space" && S.points) renderSpaceCharts();
       if (tab === "generator" && S.generation) renderGenerationCharts();
-      if (tab === "training" && S.training) renderTraining();
+      if (tab === "training") {
+        if (S.training) renderTraining();
+        else if (S.status) renderTrainingLive(S.status);
+      }
+      if (tab === "pipeline" && S.status) renderLiveTraining(S.status);
       if (tab === "data" && S.dataset) renderDataset();
     });
   });
@@ -270,6 +274,7 @@ async function pollStatus() {
     renderStatus(st);
     if (st.ready && !S.loadedReady && !S.loadingReady) loadAllReady();
     if (!st.ready && S.loadedReady) S.loadedReady = false;
+    if (!["idle", "data", "ready"].includes(st.stage) && !S.dataset) loadDatasetOnly();
   } catch (err) {
     $("statusBadge").textContent = "offline";
     $("statusBadge").className = "badge err";
@@ -327,6 +332,27 @@ function renderStatus(st) {
     S.config = st.config;
     $("configEditor").value = JSON.stringify(st.config, null, 2);
   }
+
+  renderLiveTraining(st);
+  if (S.lastTab === "training" && !S.training) renderTrainingLive(st);
+
+  const gr = $("genReadiness");
+  if (gr) {
+    if (st.model_ready) {
+      gr.textContent = st.ready
+        ? "Modell und Feature-Space sind bereit."
+        : "Modell ist geladen — Vervollständigen funktioniert bereits. Feature-Space-Scores folgen, sobald Cluster/Metriken fertig sind.";
+    } else {
+      gr.textContent = "Modell wird noch trainiert. Sobald der erste Checkpoint geladen ist, kann vervollständigt werden.";
+    }
+  }
+  if (!st.ready && !S.points) {
+    const w = $("spaceWarning");
+    if (w) {
+      w.innerHTML = `Feature Space ist noch nicht bereit. Aktueller Stage: <strong>${escapeHtml(st.stage)}</strong> — ${escapeHtml(st.message || "")}`;
+      w.classList.remove("hidden");
+    }
+  }
   const busy = st.running || (st.stage !== "ready" && st.stage !== "idle" && st.stage !== "error");
   ["btnStart", "btnRetrain", "btnRefreshData", "btnSaveConfig", "btnRetrainConfig", "btnApplyClusters"].forEach((id) => {
     if ($(id)) $(id).disabled = busy;
@@ -334,11 +360,35 @@ function renderStatus(st) {
   if (st.error) $("statusMessage").title = st.error;
 }
 
+function clearCanvas(id) {
+  const c = $(id);
+  if (!c) return;
+  const ctx = c.getContext("2d");
+  if (ctx) ctx.clearRect(0, 0, c.width, c.height);
+}
+
+function resetReadyViews() {
+  S.points = null;
+  S.space = null;
+  S.rawPoints = null;
+  S.overview = null;
+  S.training = null;
+  S.generation = null;
+  S.selectedGen = null;
+  S.step = 0;
+  S.loadedReady = false;
+  ["spaceScatter", "rawScatter", "clusterBars", "sweepChart", "dimStatsChart", "genHeatmap", "genScatter"].forEach(clearCanvas);
+  if ($("genOutput")) $("genOutput").textContent = "Pipeline läuft — bitte warten.";
+  if ($("genOverall")) $("genOverall").innerHTML = "";
+  if ($("genTable")) $("genTable").innerHTML = "";
+  if ($("genFormula")) $("genFormula").innerHTML = `<span class="hint">Noch keine Generierung.</span>`;
+}
+
 async function startAction(action) {
   if (action !== "load" && !confirm("Das startet einen neuen Pipeline-Lauf und kann dauern. Weiter?")) return;
   try {
     const res = await api("/api/start", { method: "POST", body: JSON.stringify({ action }) });
-    S.loadedReady = false;
+    resetReadyViews();
     toast(res.mode ? `Pipeline: ${res.mode}` : "Pipeline gestartet");
     pollStatus();
   } catch (err) {
@@ -370,7 +420,7 @@ async function saveConfig(action) {
   try {
     const res = await api("/api/config", { method: "POST", body: JSON.stringify({ patch: parsed, action }) });
     S.configDirty = false;
-    S.loadedReady = false;
+    resetReadyViews();
     S.config = res.status?.config || parsed;
     toast(action === "retrain" ? "Retraining gestartet" : "Cluster/Metriken werden neu berechnet");
     pollStatus();
@@ -477,12 +527,85 @@ async function applyClusterControls() {
   patch.clustering.grid_mode = mode;
   try {
     const res = await api("/api/config", { method: "POST", body: JSON.stringify({ patch, action: "clusters" }) });
-    S.loadedReady = false;
+    resetReadyViews();
     toast(`Cluster-Modus ${mode} · n=${n} wird berechnet`);
     pollStatus();
   } catch (err) {
     toast(String(err.message || err), "error");
   }
+}
+
+async function loadDatasetOnly() {
+  if (S.dataset || S.datasetLoading) return;
+  S.datasetLoading = true;
+  try {
+    S.dataset = await api("/api/dataset");
+    renderDataset();
+  } catch (err) {
+    S.dataset = null;
+  } finally {
+    S.datasetLoading = false;
+  }
+}
+
+function renderLiveTraining(st) {
+  if (!st) return;
+  const hist = st.live_history || [];
+  const extra = st.extra || {};
+  const chart = $("liveLossChart");
+  if (chart) {
+    const series = [];
+    if (hist.length) {
+      series.push({ name: "train", color: "#60a5fa", points: hist.map((e) => [e.step, e.train_loss]) });
+      const val = hist.filter((e) => e.val_loss != null).map((e) => [e.step, e.val_loss]);
+      if (val.length) series.push({ name: "val", color: "#fbbf24", points: val });
+    }
+    drawLineChart(chart, series, {
+      xLabel: "step",
+      yLabel: "loss",
+      empty: st.stage === "training" ? "Warte auf den ersten Loss ..." : "Noch kein Training.",
+    });
+  }
+  if ($("liveStageHint")) $("liveStageHint").textContent = st.message || "";
+  if ($("liveMetrics")) {
+    const kv = [
+      ["Stage", st.stage],
+      ["Step", extra.step ?? "–"],
+      ["Train Loss", fmtNum(extra.train_loss, 4)],
+      ["Val Loss", fmtNum(extra.val_loss, 4)],
+      ["LR", extra.lr != null ? Number(extra.lr).toExponential(2) : "–"],
+      ["Elapsed", fmtDuration(st.elapsed)],
+    ];
+    $("liveMetrics").innerHTML = kv.map(([k, v]) => `<div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(String(v ?? "–"))}</div>`).join("");
+  }
+}
+
+function renderTrainingLive(st) {
+  if (!st) return;
+  const hist = st.live_history || [];
+  const extra = st.extra || {};
+  drawLossChart(hist);
+  $("trainingSummaryHint").textContent = "Live-Ansicht";
+  $("trainingStats").innerHTML = [
+    ["Stage", st.stage],
+    ["Step", extra.step ?? "–"],
+    ["Train Loss", fmtNum(extra.train_loss, 4)],
+    ["Val Loss", fmtNum(extra.val_loss, 4)],
+    ["LR", extra.lr != null ? Number(extra.lr).toExponential(2) : "–"],
+    ["Elapsed", fmtDuration(st.elapsed)],
+    ["Status", st.model_ready ? "Modell geladen" : "Training läuft"],
+  ].map(([k, v]) => `<div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(String(v ?? "–"))}</div>`).join("");
+  const rows = hist.slice(-80).reverse();
+  $("historyTable").innerHTML = `
+    <thead><tr><th>Step</th><th>Train</th><th>Val</th><th>LR</th><th>Zeit</th></tr></thead>
+    <tbody>${rows.map((e) => `
+      <tr>
+        <td class="num">${e.step}</td>
+        <td class="num">${fmtNum(e.train_loss, 4)}</td>
+        <td class="num">${fmtNum(e.val_loss, 4)}</td>
+        <td class="num">${e.lr != null ? Number(e.lr).toExponential(2) : "–"}</td>
+        <td class="num">${fmtDuration(e.elapsed)}</td>
+      </tr>`).join("")}</tbody>`;
 }
 
 function renderDataset() {
@@ -1669,12 +1792,19 @@ function renderGeneration() {
   $("genOverall").innerHTML = [
     ["Stop", g.stop_reason],
     ["Tokens", g.tokens.length],
-    ["Score mean", fmtNum(o.score_mean, 4)],
-    ["Score max", fmtNum(o.score_max, 4)],
-    ["unsichere Tokens", o.uncertain_tokens],
+    ["Score mean", g.scoring_available ? fmtNum(o.score_mean, 4) : "–"],
+    ["Score max", g.scoring_available ? fmtNum(o.score_max, 4) : "–"],
+    ["unsichere Tokens", g.scoring_available ? o.uncertain_tokens : "–"],
+    ["Scoring", g.scoring_available ? "verfügbar" : "noch nicht verfügbar"],
     ["Prompt", g.prompt_text],
     ["Generiert", g.generated_text],
   ].map(([k, v]) => `<div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(String(v ?? "–"))}</div>`).join("");
+  if (!g.scoring_available) {
+    const note = document.createElement("p");
+    note.className = "hint";
+    note.textContent = "Der Text und die Next-Token-Entropie sind verfügbar; Cluster-/Novelty-Scores folgen, sobald Aktivierungen, Statistik und Cluster fertig sind.";
+    $("genOverall").appendChild(note);
+  }
   const specRows = Object.entries(g.spec_summary || {}).map(([key, s]) => `
     <tr>
       <td>${escapeHtml(key)}</td>
@@ -1714,6 +1844,10 @@ function renderGenHeatmap() {
     const c = $("genHeatmap");
     const ctx = c.getContext("2d");
     ctx.clearRect(0, 0, c.width, c.height);
+    ctx.fillStyle = "#92a2b5";
+    ctx.font = "13px ui-sans-serif, system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("Feature-Space-Scores noch nicht verfügbar.", c.width / 2, c.height / 2);
     return;
   }
   const values = rows.map((t) => cols.map((k) => t.specs[k]?.score ?? null));
@@ -1816,7 +1950,9 @@ async function renderGenScatter() {
       context = null;
     }
   }
-  $("genScatterHint").textContent = `${key} · ${S.generation.tokens.length} Tokens · Schritt ${S.step}`;
+  $("genScatterHint").textContent = context
+    ? `${key} · ${S.generation.tokens.length} Tokens · Schritt ${S.step}`
+    : `${key} · Feature-Space noch nicht bereit · Schritt ${S.step}`;
   const pca = context?.pca_explained || [];
   drawScatter($("genScatter"), {
     background: context?.background,
@@ -1845,8 +1981,7 @@ function selectGenToken(i, specKey = null) {
   if (!t) return;
   const keys = Object.keys(t.specs || {});
   let key = specKey || specKeyForSelection();
-  if (!keys.includes(key)) key = keys[0];
-  if (!key) return;
+  if (!key || !keys.includes(key)) key = keys[0] || null;
   S.selectedGen = { i, specKey: key };
   S.step = Math.max(S.step, i + 1);
   renderGeneration();
@@ -1867,15 +2002,16 @@ function renderGenTable() {
     <tbody>
       ${rows.map((t, i) => {
         const spec = t.specs?.[key] || Object.values(t.specs || {})[0] || {};
+        const has = spec && spec.score != null;
         const sel = S.selectedGen?.i === i;
         return `<tr data-index="${i}" class="${sel ? "selected" : ""}">
           <td class="num">${i}</td>
           <td>${escapeHtml(t.display ?? t.token)}</td>
           <td>${escapeHtml(t.kind)}</td>
-          <td class="num">${fmtNum(t.aggregate?.max)}</td>
-          <td class="num">${fmtNum(t.aggregate?.mean)}</td>
-          <td class="num">${fmtNum(spec.score)}</td>
-          <td>${spec.coverage ? "ja" : "nein"}</td>
+          <td class="num">${g.scoring_available ? fmtNum(t.aggregate?.max) : "–"}</td>
+          <td class="num">${g.scoring_available ? fmtNum(t.aggregate?.mean) : "–"}</td>
+          <td class="num">${has ? fmtNum(spec.score) : "–"}</td>
+          <td>${has ? (spec.coverage ? "ja" : "nein") : "–"}</td>
           <td class="num">${spec.cluster_id ?? "–"}</td>
           <td class="num">${fmtNum(spec.p_cell)}</td>
           <td class="num">${fmtNum(spec.p_knn)}</td>
@@ -1902,9 +2038,32 @@ function renderGenFormula() {
     return;
   }
   const t = S.generation.tokens[sel.i];
-  const spec = t?.specs?.[sel.specKey];
-  if (!t || !spec) {
-    target.innerHTML = `<span class="hint">Für dieses Token liegt kein Score vor.</span>`;
+  if (!t) {
+    target.innerHTML = `<span class="hint">Token nicht gefunden.</span>`;
+    return;
+  }
+  const spec = sel.specKey ? t.specs?.[sel.specKey] : null;
+  if (!spec) {
+    target.innerHTML = `
+      <div class="score-label">Ausgewähltes Token</div>
+      <div class="token-big">${escapeHtml(t.display ?? t.token)}</div>
+      <div class="hint">${t.kind} · Step ${sel.i} · Feature-Space-Scores noch nicht verfügbar.</div>
+      <div class="kv" style="margin-top:10px">
+        <div class="k">H(next)</div><div class="v">${fmtNum(t.sampling?.entropy)}</div>
+        <div class="k">top1 prob</div><div class="v">${fmtNum(t.sampling?.top1_prob)}</div>
+        <div class="k">sampled prob</div><div class="v">${fmtNum(t.sampling?.sampled_prob)}</div>
+        <div class="k">actual next prob</div><div class="v">${fmtNum(t.sampling?.actual_next_prob)}</div>
+      </div>`;
+    if (t.sampling?.topk?.length) {
+      const div = document.createElement("div");
+      div.className = "table-wrap";
+      div.innerHTML = `
+        <table class="data-table">
+          <thead><tr><th>Top-k Token</th><th>prob</th></tr></thead>
+          <tbody>${t.sampling.topk.map((x) => `<tr><td>${escapeHtml(x.token)}</td><td class="num">${fmtNum(x.prob, 5)}</td></tr>`).join("")}</tbody>
+        </table>`;
+      target.appendChild(div);
+    }
     return;
   }
   const cfg = S.generation.config || {};

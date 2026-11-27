@@ -220,6 +220,8 @@ class AppHandler(BaseHTTPRequestHandler):
                 threading.Thread(target=self.server.shutdown, daemon=True).start()
                 return
             self._send_error_json("Not found", status=404)
+        except RuntimeError as exc:
+            self._send_error_json(str(exc), status=503)
         except Exception:
             self._send_error_json(traceback.format_exc(), status=500)
 

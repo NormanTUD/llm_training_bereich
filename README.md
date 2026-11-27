@@ -427,8 +427,9 @@ nächste Token.
 ### Pipeline
 
 Zeigt Stage-Fortschritt, Gesamtfortschritt, Logs, Laufzeit und Artefaktgröße.
-Hier kannst du neu starten, neu trainieren oder Daten neu laden. Die komplette
-Config ist als JSON editierbar.
+Während des Trainings läuft hier eine Live-Loss-Kurve mit Step, Train/Val-Loss,
+Learning Rate und Laufzeit mit. Hier kannst du neu starten, neu trainieren oder
+Daten neu laden. Die komplette Config ist als JSON editierbar.
 
 ### Daten & Tokens
 
@@ -471,6 +472,11 @@ Loss-Kurve (Train/Val), Modellparameter, Checkpoints und History-Tabelle.
 - „Nur analysieren“: schiebt den Prompt durch das Modell und zeigt die
   Cluster-/Novelty-Werte der Prompt-Tokens.
 - „Vervollständigen“: generiert Token für Token (mit Temperatur, Top-k, Seed).
+- Der Generator wird nutzbar, sobald ein Modell-Checkpoint geladen ist — auch
+  wenn Aktivierungen, Statistik und Cluster noch laufen. In dieser Phase gibt
+  es schon Text und Next-Token-Entropie; die Feature-Space-Scores werden
+  nachgereicht. Vor dem ersten Checkpoint erscheint eine klare Wartemeldung
+  statt eines Tracebacks.
 - Step-Slider und Play: Token für Token abspielen.
 - Score-Heatmap: Tokens × Spaces/Layer.
 - Trajektorie: Generierungsverlauf im PCA-Raum des gewählten Space/Layers,

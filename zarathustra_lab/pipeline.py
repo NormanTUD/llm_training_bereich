@@ -86,6 +86,7 @@ class State:
         self.message = "Bereit."
         self.error: Optional[str] = None
         self.logs: deque[str] = deque(maxlen=1200)
+        self.live_history: deque[Dict[str, Any]] = deque(maxlen=3000)
         self.extra: Dict[str, Any] = {}
         self.started_at: Optional[float] = None
         self.finished_at: Optional[float] = None
@@ -130,6 +131,19 @@ class State:
                     self.message = message
             if extra:
                 self.extra.update(extra)
+                if "step" in extra and "train_loss" in extra:
+                    entry = {
+                        "step": int(extra["step"]),
+                        "train_loss": float(extra["train_loss"]),
+                        "lr": float(extra.get("lr", 0.0)),
+                        "elapsed": float(extra.get("elapsed", 0.0)),
+                    }
+                    if extra.get("val_loss") is not None:
+                        entry["val_loss"] = float(extra["val_loss"])
+                    if self.live_history and self.live_history[-1]["step"] == entry["step"]:
+                        self.live_history[-1].update(entry)
+                    else:
+                        self.live_history.append(entry)
 
     def log(self, message: str) -> None:
         line = f"[{now_iso()}] {message}"
@@ -189,6 +203,7 @@ class State:
                 "message": self.message,
                 "error": self.error,
                 "logs": list(self.logs)[-300:],
+                "live_history": list(self.live_history)[-1000:],
                 "extra": dict(self.extra),
                 "started_at": self.started_at,
                 "finished_at": self.finished_at,
@@ -207,6 +222,7 @@ class Runtime:
         self.lock = threading.RLock()
         self.pipeline_thread: Optional[threading.Thread] = None
         self.ready = False
+        self.model_ready = False
         self.device = get_device(config.train.device)
         self.tokenizer = None
         self.token_data: Optional[Dict[str, Any]] = None
@@ -232,6 +248,13 @@ class Runtime:
         if not self.ready:
             raise RuntimeError("Die Pipeline ist noch nicht bereit.")
         self.ensure_loaded()
+
+    def _require_model(self) -> None:
+        if not self.model_ready or self.model is None or self.tokenizer is None:
+            raise RuntimeError(
+                "Das Modell ist noch nicht geladen. Bitte warten, bis das Training "
+                "einen Checkpoint geschrieben hat."
+            )
 
     def specs(self) -> List[Dict[str, Any]]:
         return list(self.activation_index.get("specs", []))
@@ -285,9 +308,16 @@ class Runtime:
             if self.is_running():
                 return False
             self.ready = False
+            self.model_ready = False
+            try:
+                (self.run_dir / "ready.json").unlink()
+            except FileNotFoundError:
+                pass
             self.state.started_at = time.time()
             self.state.finished_at = None
             self.state.error = None
+            self.state.extra = {}
+            self.state.live_history.clear()
             self.state.stage_status = {s: "pending" for s in STAGES}
             self.state.stage_progresses = {s: 0.0 for s in STAGES}
             self.pipeline_thread = threading.Thread(
@@ -365,6 +395,11 @@ class Runtime:
             model, payload = load_best_model(cfg, self.device)
             model.set_mlp_mode(cfg.activations.mlp_mode)
             self.model = model
+            self.model_ready = True
+            self.state.log(
+                "Modell geladen: der Generator ist ab jetzt nutzbar, "
+                "auch wenn Cluster/Metriken noch berechnet werden."
+            )
 
             self.state.set_stage("activations", "Aktivierungen ...", 0.0)
             self.activation_index = extract_activations(
@@ -459,9 +494,15 @@ class Runtime:
                 model, _ = load_best_model(cfg, self.device)
                 model.set_mlp_mode(cfg.activations.mlp_mode)
                 self.model = model
+            self.model_ready = True
             self.scorer = Scorer(cfg)
             self.dataset_meta = read_json(self.run_dir / "dataset.json", default=self.dataset_meta)
-            self.ready = True
+            self.ready = self._can_load_ready()
+            if force and not self.ready:
+                raise RuntimeError(
+                    "Die Pipeline-Artefakte sind nach dem Lauf nicht vollstaendig "
+                    "oder passen nicht zur Config."
+                )
 
     # ---------------------------------------------------------- config patch
     def apply_patch(self, patch: Dict[str, Any], action: str = "clusters") -> Dict[str, Any]:
@@ -546,6 +587,7 @@ class Runtime:
     def status(self) -> Dict[str, Any]:
         snap = self.state.snapshot()
         snap["ready"] = self.ready
+        snap["model_ready"] = self.model_ready
         snap["running"] = self.is_running()
         snap["device"] = str(self.device)
         snap["run_dir"] = str(self.run_dir)
@@ -1104,7 +1146,7 @@ class Runtime:
         seed: int = 42,
         evaluate_only: bool = False,
     ) -> Dict[str, Any]:
-        self._require_ready()
+        self._require_model()
         rng = np.random.default_rng(int(seed))
         set_seed(int(seed))
         ids_map = special_ids(self.tokenizer)
@@ -1126,6 +1168,9 @@ class Runtime:
         blocked = {ids_map["<pad>"], ids_map["<bos>"], ids_map["<unk>"]}
         vocab_size = int(self.tokenizer.get_vocab_size())
         token_byte_list = [token_bytes(self.tokenizer, i) for i in range(vocab_size)]
+        for tid, raw in enumerate(token_byte_list):
+            if any((b < 0x20 and b not in (0x09, 0x0A)) or b == 0x7F for b in raw):
+                blocked.add(tid)
         utf8_pending = b""
         for tid in all_ids[1:]:
             utf8_pending += token_byte_list[int(tid)]
@@ -1191,16 +1236,17 @@ class Runtime:
                     break
 
         records = prompt_records + generated_records
+        scoring_available = bool(self.ready and self.scorer is not None and self.metrics_index)
         spec_results: Dict[Tuple[str, int], Dict[str, Any]] = {}
-        # Score all records per spec in one batch.
-        for spec in self.specs():
-            space, layer = str(spec["space"]), int(spec["layer"])
-            if not records:
-                continue
-            vectors = np.stack([r["vectors"][(space, layer)] for r in records], axis=0)
-            cm = self.scorer.cluster_model(space, layer)
-            res = self.scorer.score_arrays(space, layer, vectors, cluster_model=cm)
-            spec_results[(space, layer)] = res
+        if scoring_available:
+            for spec in self.specs():
+                space, layer = str(spec["space"]), int(spec["layer"])
+                if not records:
+                    continue
+                vectors = np.stack([r["vectors"][(space, layer)] for r in records], axis=0)
+                cm = self.scorer.cluster_model(space, layer)
+                res = self.scorer.score_arrays(space, layer, vectors, cluster_model=cm)
+                spec_results[(space, layer)] = res
 
         spec_meta = {
             f"{space}:L{layer}": {
@@ -1216,7 +1262,7 @@ class Runtime:
         out_tokens: List[Dict[str, Any]] = []
         for ri, rec in enumerate(records):
             per_spec: Dict[str, Dict[str, Any]] = {}
-            for spec in self.specs():
+            for spec in (self.specs() if scoring_available else []):
                 space, layer = str(spec["space"]), int(spec["layer"])
                 res = spec_results.get((space, layer))
                 if res is None:
@@ -1293,6 +1339,7 @@ class Runtime:
             "generated_text": gen_text,
             "text": prompt_text + gen_text,
             "stop_reason": stop_reason,
+            "scoring_available": scoring_available,
             "tokens": out_tokens,
             "spec_summary": summary_specs,
             "overall": {

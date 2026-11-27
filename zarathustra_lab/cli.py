@@ -98,7 +98,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.config:
         config = Config.load(args.config)
     else:
-        config = Config()
+        base = Config()
+        run_dir = Path(args.run_dir) if args.run_dir else Path(base.data.run_dir)
+        cfg_path = run_dir / "config.json"
+        config = Config.load(cfg_path) if cfg_path.exists() else base
     config = apply_args(config, args)
     ensure_dir(config.data.run_dir)
     config.save(Path(config.data.run_dir) / "config.json")

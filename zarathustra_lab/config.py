@@ -32,6 +32,8 @@ class DataConfig:
     split_mode: str = "contiguous"  # contiguous | random | none
     min_paragraph_chars: int = 20
     max_chars: int = 0  # 0 = use the whole cleaned text
+    spotlight_text: str = "Der Mensch ist ein Seil,"
+    spotlight_repeats: int = 50
     seed: int = 42
 
 
@@ -256,6 +258,8 @@ class Config:
             raise ValueError("data.max_chars muss >= 0 sein.")
         if d.min_paragraph_chars < 1:
             raise ValueError("data.min_paragraph_chars muss >= 1 sein.")
+        if d.spotlight_repeats < 0:
+            raise ValueError("data.spotlight_repeats muss >= 0 sein.")
 
         if t.vocab_size < 128:
             raise ValueError("tokenizer.vocab_size muss >= 128 sein.")

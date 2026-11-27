@@ -16,6 +16,8 @@
     "split_mode": "contiguous",
     "min_paragraph_chars": 20,
     "max_chars": 0,
+    "spotlight_text": "Der Mensch ist ein Seil,",
+    "spotlight_repeats": 50,
     "seed": 42
   },
   "tokenizer": {

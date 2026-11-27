@@ -320,6 +320,8 @@ const HP_SCHEMA = [
       { path: "data.split_mode", label: "Split-Modus", type: "select", options: ["contiguous", "random", "none"] },
       { path: "data.max_chars", label: "Max. Zeichen (0=alle)", type: "int", min: 0, step: 1000 },
       { path: "data.min_paragraph_chars", label: "Min. Paragraph-Zeichen", type: "int", min: 1 },
+      { path: "data.spotlight_text", label: "Spotlight-Satz", type: "text", help: "wird beim Training wiederholt" },
+      { path: "data.spotlight_repeats", label: "Spotlight-Wiederholungen", type: "int", min: 0 },
       { path: "data.seed", label: "Data-Seed", type: "int", min: 0 },
     ],
   },
@@ -482,6 +484,10 @@ function renderHPForm() {
           input.appendChild(o);
         }
         input.value = String(cur);
+      } else if (f.type === "text") {
+        input = document.createElement("input");
+        input.type = "text";
+        input.value = cur ?? "";
       } else {
         input = document.createElement("input");
         input.type = "number";
@@ -566,6 +572,7 @@ function validateDraft() {
   const num = (path) => Number(getPath(cfg, path));
   req(num("data.val_fraction") >= 0 && num("data.val_fraction") < 1, "data.val_fraction", "Val-Anteil muss in [0, 1) liegen.");
   req(num("tokenizer.vocab_size") >= 128, "tokenizer.vocab_size", "Vokabular muss >= 128 sein.");
+  req(num("data.spotlight_repeats") >= 0, "data.spotlight_repeats", "Spotlight-Wiederholungen müssen >= 0 sein.");
   req(num("model.context_length") >= 8, "model.context_length", "Kontextlänge muss >= 8 sein.");
   req(num("model.n_layers") >= 1, "model.n_layers", "Mindestens 1 Layer.");
   req(num("model.d_model") >= 8, "model.d_model", "d_model muss >= 8 sein.");

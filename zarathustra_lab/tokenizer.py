@@ -136,6 +136,23 @@ def build_token_sequences(
         train_ids.extend(encodings[para_idx])
         train_ids.append(eos)
 
+    spotlight_paragraphs: List[int] = []
+    if config.data.spotlight_repeats > 0 and config.data.spotlight_text.strip():
+        needle = config.data.spotlight_text.casefold()
+        for para_idx in train_indices:
+            if needle in paragraphs[para_idx].casefold():
+                spotlight_paragraphs.append(para_idx)
+        for _ in range(config.data.spotlight_repeats):
+            for para_idx in spotlight_paragraphs:
+                train_ids.extend(encodings[para_idx])
+                train_ids.append(eos)
+        if spotlight_paragraphs:
+            log(
+                "Tokenizer-Daten: Spotlight-Paragraph "
+                f"{config.data.spotlight_text!r} {config.data.spotlight_repeats}x "
+                "in die Trainingssequenz aufgenommen."
+            )
+
     val_ids: List[int] = [bos]
     for para_idx in val_indices:
         val_ids.extend(encodings[para_idx])
@@ -163,6 +180,8 @@ def build_token_sequences(
         "special_ids": ids_map,
         "n_paragraphs_encoded": len(encodings),
         "vocab_size": tokenizer.get_vocab_size(),
+        "spotlight_paragraphs": spotlight_paragraphs,
+        "spotlight_repeats": int(config.data.spotlight_repeats),
     }
     write_json(run_dir / "token_meta.json", meta)
     log(

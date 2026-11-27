@@ -164,6 +164,9 @@ class AppHandler(BaseHTTPRequestHandler):
                     )
                 )
                 return
+            if path == "/api/checkpoints":
+                self._send_json({"checkpoints": self.runtime.list_checkpoints()})
+                return
             if path == "/api/artifacts":
                 self._send_json(self.runtime.status().get("artifacts", {}))
                 return
@@ -171,6 +174,11 @@ class AppHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": True, "ready": self.runtime.ready})
                 return
             self._send_error_json("Not found", status=404)
+        except RuntimeError as exc:
+            self._send_json(
+                {"error": str(exc), "readiness": self.runtime.readiness()},
+                status=409,
+            )
         except Exception:
             self._send_error_json(traceback.format_exc(), status=500)
 
@@ -188,15 +196,29 @@ class AppHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/start":
                 action = body.get("action", "load")
-                if action == "retrain":
+                if action == "train":
+                    started = self.runtime.start_pipeline(retrain=False)
+                elif action == "retrain":
                     started = self.runtime.start_pipeline(retrain=True)
                 elif action == "refresh":
                     started = self.runtime.start_pipeline(retrain=False, refresh_data=True)
                 else:
-                    mode = self.runtime.start_or_load()
+                    mode = self.runtime.load_ready_or_idle()
                     self._send_json({"ok": True, "mode": mode, "status": self.runtime.status()})
                     return
                 self._send_json({"ok": True, "started": started, "status": self.runtime.status()})
+                return
+            if path == "/api/live/build":
+                result = self.runtime.trigger_live_build(full=bool(body.get("full", False)))
+                self._send_json(result)
+                return
+            if path == "/api/checkpoints/save":
+                result = self.runtime.save_checkpoint(str(body.get("name", "")))
+                self._send_json(result)
+                return
+            if path == "/api/checkpoints/load":
+                result = self.runtime.load_checkpoint(str(body.get("name", "")))
+                self._send_json(result)
                 return
             if path == "/api/generate":
                 prompt = str(body.get("prompt", ""))
@@ -221,7 +243,10 @@ class AppHandler(BaseHTTPRequestHandler):
                 return
             self._send_error_json("Not found", status=404)
         except RuntimeError as exc:
-            self._send_error_json(str(exc), status=503)
+            self._send_json(
+                {"error": str(exc), "readiness": self.runtime.readiness()},
+                status=503,
+            )
         except Exception:
             self._send_error_json(traceback.format_exc(), status=500)
 

@@ -259,12 +259,15 @@ class Scorer:
 
         cluster_ids = np.empty(n, dtype=np.int32)
         cell_counts = np.empty(n, dtype=np.int32)
+        cell_fraction = np.empty(n, dtype=np.float32)
         dists_cell = np.empty(n, dtype=np.float32)
         cell_keys: List[str] = []
+        total_cells = float(cm.cell_counts.sum()) if cm.cell_counts.size else 0.0
         for i in range(n):
             cq = cm.assign(x[i], x_pca[i])
             cluster_ids[i] = cq.cluster_id
             cell_counts[i] = cq.cell_count
+            cell_fraction[i] = float(cq.cell_count / total_cells) if total_cells else 0.0
             cov = 1.0 if cq.coverage else 0.0
             coverage[i] = cov
             p_cell[i] = cq.p_cell
@@ -293,6 +296,7 @@ class Scorer:
             "d_knn": d_knn,
             "cluster_id": cluster_ids,
             "cell_count": cell_counts,
+            "cell_fraction": cell_fraction,
             "dist_cell": dists_cell,
             "cell_keys": cell_keys,
             "cluster_mode": cm.mode,

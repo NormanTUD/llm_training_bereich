@@ -111,6 +111,15 @@ class ClusterConfig:
 
 
 @dataclass
+class LiveConfig:
+    enabled: bool = True
+    sample_tokens: int = 3000
+    auto_every_checkpoint: int = 1
+    include_val: bool = True
+    keep_builds: int = 2
+
+
+@dataclass
 class MetricConfig:
     weights: Dict[str, float] = field(
         default_factory=lambda: {
@@ -143,6 +152,7 @@ class Config:
     activations: ActivationConfig = field(default_factory=ActivationConfig)
     clustering: ClusterConfig = field(default_factory=ClusterConfig)
     metrics: MetricConfig = field(default_factory=MetricConfig)
+    live: LiveConfig = field(default_factory=LiveConfig)
     server: ServerConfig = field(default_factory=ServerConfig)
 
     # ------------------------------------------------------------------ io
@@ -167,7 +177,7 @@ class Config:
     # ------------------------------------------------------------ validation
     def validate(self) -> "Config":
         d, t, m, tr = self.data, self.tokenizer, self.model, self.train
-        a, c, me = self.activations, self.clustering, self.metrics
+        a, c, me, lv = self.activations, self.clustering, self.metrics, self.live
 
         if not (0.0 <= d.val_fraction < 1.0):
             raise ValueError("data.val_fraction muss in [0, 1) liegen.")
@@ -260,6 +270,13 @@ class Config:
             raise ValueError("metrics.weights muessen eine positive Summe haben.")
         me.weights = {k: float(v) / total for k, v in me.weights.items()}
 
+        if lv.sample_tokens < 64:
+            raise ValueError("live.sample_tokens muss >= 64 sein.")
+        if lv.auto_every_checkpoint < 1:
+            raise ValueError("live.auto_every_checkpoint muss >= 1 sein.")
+        if lv.keep_builds < 1:
+            raise ValueError("live.keep_builds muss >= 1 sein.")
+
         if not (0 < self.server.port < 65536):
             raise ValueError("server.port muss in (0, 65536) liegen.")
 
@@ -291,6 +308,8 @@ class Config:
         self.clustering.sweep_sample = min(self.clustering.sweep_sample, 1000)
         self.clustering.kmeans_sample = min(self.clustering.kmeans_sample, 1000)
         self.clustering.kmeans_iterations = min(self.clustering.kmeans_iterations, 8)
+        self.live.sample_tokens = min(self.live.sample_tokens, 800)
+        self.live.keep_builds = min(self.live.keep_builds, 1)
         return self.validate()
 
     # --------------------------------------------------------------- hashes

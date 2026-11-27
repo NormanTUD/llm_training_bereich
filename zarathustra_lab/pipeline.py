@@ -4,6 +4,7 @@ import codecs
 import copy
 import hashlib
 import math
+import re
 import threading
 import time
 import traceback
@@ -18,6 +19,7 @@ from .activations import (
     extract_activations,
     load_activation,
     load_activation_index,
+    space_specs,
 )
 from .clustering import (
     build_viz_grid,
@@ -26,13 +28,14 @@ from .clustering import (
 )
 from .config import Config, deep_patch
 from .data import ensure_dataset, load_dataset
+from .live import build_live_feature_space, prune_live_builds
 from .metrics import (
     Scorer,
     compute_metrics_artifacts,
     load_metrics,
     load_metrics_index,
 )
-from .model import build_model, load_model
+from .model import build_model, load_model, save_model
 from .stats import (
     compute_stats,
     load_pca_coords,
@@ -228,6 +231,21 @@ class Runtime:
         self.tokenizer = None
         self.token_data: Optional[Dict[str, Any]] = None
         self.model = None
+        self.model_step: Optional[int] = None
+        self.model_val_loss: Optional[float] = None
+        self.model_source: Optional[str] = None
+        self.live_state = State()
+        self.live_lock = threading.RLock()
+        self.live_thread: Optional[threading.Thread] = None
+        self.live_config: Optional[Config] = None
+        self.live_scorer: Optional[Scorer] = None
+        self.live_token_data: Optional[Dict[str, Any]] = None
+        self.live_stats_index: Dict[str, Any] = {}
+        self.live_metrics_index: Dict[str, Any] = {}
+        self.live_activation_index: Dict[str, Any] = {}
+        self.live_meta: Dict[str, Any] = {}
+        self.live_ready = False
+        self.live_checkpoint_count = 0
         self.activation_index: Dict[str, Any] = {}
         self.stats_index: Dict[str, Any] = {}
         self.metrics_index: Dict[str, Any] = {}
@@ -266,7 +284,290 @@ class Runtime:
                 return spec
         raise KeyError(f"Unbekannter Feature-Space: {space} L{layer}")
 
+    def _active_source(self) -> Optional[Dict[str, Any]]:
+        with self.live_lock:
+            if self.ready and self.scorer is not None:
+                return {
+                    "name": "full",
+                    "config": self.config,
+                    "scorer": self.scorer,
+                    "token_data": self.token_data,
+                    "activation_index": self.activation_index,
+                    "stats_index": self.stats_index,
+                    "metrics_index": self.metrics_index,
+                    "run_dir": self.run_dir,
+                    "meta": {"source": "full", "checkpoint_step": self.model_step},
+                }
+            if self.live_ready and self.live_scorer is not None and self.live_config is not None:
+                return {
+                    "name": "live",
+                    "config": self.live_config,
+                    "scorer": self.live_scorer,
+                    "token_data": self.live_token_data,
+                    "activation_index": self.live_activation_index,
+                    "stats_index": self.live_stats_index,
+                    "metrics_index": self.live_metrics_index,
+                    "run_dir": Path(self.live_config.data.run_dir),
+                    "meta": dict(self.live_meta),
+                }
+        return None
+
+    def _active_spec(self, src: Dict[str, Any], space: str, layer: int) -> Dict[str, Any]:
+        for spec in src["activation_index"].get("specs", []):
+            if str(spec["space"]) == space and int(spec["layer"]) == int(layer):
+                return spec
+        raise KeyError(
+            f"Space/Layer {space} L{layer} ist in der aktiven Quelle nicht vorhanden."
+        )
+
+    def _active_specs(self, src: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        if src is not None:
+            specs = list(src["activation_index"].get("specs", []))
+            if specs:
+                return specs
+        specs = space_specs(self.config)
+        vocab = self.tokenizer.get_vocab_size() if self.tokenizer is not None else 0
+        for spec in specs:
+            if spec["space"] == "logits":
+                spec["dim"] = vocab
+        return [spec for spec in specs if spec["dim"] > 0]
+
+    def readiness(self) -> Dict[str, Any]:
+        stage = self.state.stage
+        live_snap = self.live_state.snapshot()
+        src = self._active_source()
+        source = src["name"] if src else None
+        stage_text = {
+            "idle": (
+                "Noch kein Lauf gestartet.",
+                "Es wurde absichtlich noch nicht trainiert.",
+                "Klicke im Pipeline-Tab auf „Training starten“ oder lade passende vorhandene Artefakte.",
+            ),
+            "data": (
+                "Daten werden vorbereitet.",
+                "Der Text wird geladen, bereinigt und in Train/Val gesplittet.",
+                "Warte auf den Tokenizer; danach startet das Training. Feature-Space-Scores brauchen ein Modell.",
+            ),
+            "tokenizer": (
+                "Tokenizer wird trainiert/geladen.",
+                "Das BPE-Vokabular wird aus den Trainings-Paragraphen gebaut.",
+                "Warte auf das Training. Der Generator wird nach dem ersten Checkpoint verfügbar.",
+            ),
+            "training": (
+                "Training läuft.",
+                "Das Modell lernt; nach Step 1 gibt es einen Early-Checkpoint.",
+                "Der Generator funktioniert nach Step 1. Live-Feature-Space startet nach einem Checkpoint; volle Scores folgen nach Training + Statistik.",
+            ),
+            "activations": (
+                "Aktivierungen werden extrahiert.",
+                "Das Modell ist geladen; jetzt werden pro Layer/Spaces die Aktivierungen aller Tokens berechnet.",
+                "Der Generator funktioniert bereits. Warte auf Statistik/Cluster für volle Scores oder starte einen Live-Build auf einer Stichprobe.",
+            ),
+            "stats": (
+                "Statistik, PCA und kNN werden berechnet.",
+                "Pro Dimension werden Quantile, PCA-Projektionen und Distanzverteilungen berechnet.",
+                "Der Generator funktioniert bereits. Volle Feature-Space-Scores folgen nach Clustern und Metriken.",
+            ),
+            "clusters": (
+                "Voronoi-Cluster werden gebaut.",
+                "Die Trainings-Aktivierungen werden in Zellen/Cluster einsortiert und gezählt.",
+                "Volle Scores folgen nach der Metrik-Berechnung.",
+            ),
+            "metrics": (
+                "Novelty-Metriken werden berechnet.",
+                "Für eine Trainings-/Val-Stichprobe werden Coverage, kNN-, Zell- und globale Distanzen berechnet.",
+                "Fast fertig: Danach werden die vollen Feature-Space-Scores freigeschaltet. Live-Scores können bereits verfügbar sein.",
+            ),
+            "ready": (
+                "Alles bereit.",
+                "Modell, Aktivierungen, Cluster und Metriken sind geladen.",
+                "Du kannst Feature Space, Generator und Modellbibliothek nutzen.",
+            ),
+        }
+        title, detail, actionable = stage_text.get(
+            stage,
+            ("Pipeline-Status", self.state.message or "", "Siehe Pipeline-Log."),
+        )
+        live_running = self.live_thread is not None and self.live_thread.is_alive()
+        live_stage = live_snap.get("stage")
+        live_message = live_snap.get("message")
+        if self.state.error:
+            title = "Pipeline-Fehler."
+            detail = "Ein Schritt ist fehlgeschlagen; die Artefakte sind unvollständig."
+            actionable = "Öffne den Pipeline-Tab und lies den Fehler im Log. Behebe die Ursache und starte den Lauf erneut."
+        elif self.live_ready and stage in {"training", "activations", "stats", "clusters", "metrics"}:
+            title = (
+                f"Live-Scores verfügbar (Step {self.live_meta.get('checkpoint_step')}, "
+                f"{self.live_meta.get('sample_tokens', '?')} Tokens)."
+            )
+            detail = (
+                f"Die vollen Artefakte sind noch nicht fertig (Haupt-Stage: {stage} — "
+                f"{self.state.message}). Bis dahin nutzt die App die Live-Stichprobe."
+            )
+            actionable = (
+                "Feature Space und Generator funktionieren bereits mit Live-Scores. "
+                "Für alle Trainingsdaten klicke „Live auf allen Daten berechnen“. "
+                "Volle Scores kommen automatisch nach Abschluss der Pipeline."
+            )
+        elif live_running:
+            title = "Live-Feature-Space wird berechnet."
+            detail = (
+                f"Der Live-Build läuft gerade: {live_stage} — {live_message}. "
+                f"Die Haupt-Pipeline ist bei {stage}: {self.state.message}."
+            )
+            actionable = (
+                "Warte auf den Live-Build. Der Generator funktioniert bereits; "
+                "Cluster-/Novelty-Scores erscheinen nach Abschluss. Wenn es zu lange dauert, "
+                "reduziere live.sample_tokens oder starte später einen Full-Build."
+            )
+        elif stage == "training":
+            title = "Training läuft, Live-Scores starten nach dem ersten Checkpoint."
+            detail = (
+                "Nach Step 1 wird ein Early-Checkpoint gespeichert und der "
+                "Live-Feature-Space auf einer Stichprobe berechnet."
+            )
+            actionable = "Warte kurz auf den ersten Checkpoint. Der Generator wird dann sofort nutzbar."
+        elif stage in {"activations", "stats", "clusters", "metrics"} and not self.live_ready:
+            title = f"Noch keine Live-Scores; Haupt-Pipeline bei {stage}."
+            detail = (
+                f"{self.state.message}. Volle Scores sind erst nach Abschluss aller Schritte verfügbar."
+            )
+            actionable = (
+                "Warte auf den Abschluss oder starte im Pipeline-Tab "
+                "„Live auf allen Daten berechnen“, um mit dem aktuellen Checkpoint "
+                "sofort eine Stichprobe/alle Daten zu clustern."
+            )
+        return {
+            "stage": stage,
+            "message": self.state.message,
+            "ready": self.ready,
+            "model_ready": self.model_ready,
+            "live_ready": self.live_ready,
+            "live_running": live_running,
+            "live_stage": live_stage,
+            "live_message": live_message,
+            "live_tokens": self.live_meta.get("sample_tokens"),
+            "live_checkpoint_step": self.live_meta.get("checkpoint_step"),
+            "source": source,
+            "live": live_snap,
+            "live_meta": dict(self.live_meta),
+            "title": title,
+            "detail": detail,
+            "actionable": actionable,
+            "waiting_for": stage,
+            "error": self.state.error,
+            "model_step": self.model_step,
+        }
+
+    def _maybe_start_live_build(self, path: Path, step: int) -> None:
+        if not self.config.live.enabled:
+            return
+        self.live_checkpoint_count += 1
+        every = max(1, int(self.config.live.auto_every_checkpoint))
+        if self.live_checkpoint_count % every != 0:
+            return
+        self._start_live_build(checkpoint_path=path, step=step, full=False, label="sample")
+
+    def _start_live_build(
+        self,
+        checkpoint_path: Optional[Path] = None,
+        model=None,
+        step: Optional[int] = None,
+        full: bool = False,
+        label: Optional[str] = None,
+    ) -> bool:
+        with self.live_lock:
+            if self.live_thread is not None and self.live_thread.is_alive():
+                self.state.log(
+                    "Live-Feature-Space: ein Build läuft bereits; der neue Build wird uebersprungen."
+                )
+                return False
+            build_id = (
+                f"{label or ('full' if full else 'sample')}_"
+                f"{step if step is not None else 'loaded'}_{int(time.time())}"
+            )
+            build_dir = self.run_dir / "live" / build_id
+            self.live_state = State()
+            self.live_state.log_path = build_dir / "pipeline.log"
+            self.live_state.set_stage("live", "Live-Feature-Space startet ...", 0.0)
+            self.live_thread = threading.Thread(
+                target=self._live_worker,
+                args=(build_dir, full, checkpoint_path, model, step, build_id),
+                daemon=True,
+                name="zarathustra-live",
+            )
+            self.live_thread.start()
+            return True
+
+    def _live_worker(self, build_dir, full, checkpoint_path, model, step, build_id) -> None:
+        try:
+            if model is None:
+                if checkpoint_path is not None:
+                    model, _ = load_model(checkpoint_path, device=self.device)
+                else:
+                    with self.model_lock:
+                        model = self.model
+            if model is None:
+                raise RuntimeError("Kein Modell fuer den Live-Feature-Space verfuegbar.")
+            model.set_mlp_mode(self.config.activations.mlp_mode)
+            token_data = self.token_data or load_token_data(self.config)
+            result = build_live_feature_space(
+                self.config,
+                token_data,
+                model,
+                self.device,
+                build_dir,
+                full=full,
+                checkpoint_id=str(checkpoint_path or build_id),
+                checkpoint_step=step,
+                state=self.live_state,
+                log=self.live_state.log,
+            )
+            with self.live_lock:
+                self.live_config = result["config"]
+                self.live_scorer = result["scorer"]
+                self.live_token_data = result["token_data"]
+                self.live_activation_index = result["activation_index"]
+                self.live_stats_index = result["stats_index"]
+                self.live_metrics_index = result["metrics_index"]
+                self.live_meta = result["meta"]
+                self.live_ready = True
+            self.live_state.finish("Live-Feature-Space bereit.")
+            self.state.log(
+                "Live-Feature-Space bereit: "
+                f"{result['meta']['sample_tokens']} Tokens, "
+                f"{'alle' if full else 'Stichprobe'}, Step {step}."
+            )
+            prune_live_builds(self.config, build_dir.name)
+        except Exception:  # noqa: BLE001
+            err = traceback.format_exc()
+            self.live_state.fail(err)
+            self.state.log("LIVE-FEATURE-SPACE-FEHLER:\n" + err)
+
     # -------------------------------------------------------------- start
+    def load_ready_or_idle(self) -> str:
+        with self.lock:
+            if self.is_running():
+                return "running"
+        if self._can_load_ready():
+            try:
+                self.state.set_stage("ready", "Lade vorhandene Artefakte ...", 1.0)
+                self.ensure_loaded()
+                self.state.finish("Bereit (Artefakte geladen).")
+                return "loaded"
+            except Exception as exc:  # noqa: BLE001
+                self.state.log(f"Laden fehlgeschlagen: {exc}")
+        self.ready = False
+        self.model_ready = self.model is not None
+        self.state.stage = "idle"
+        self.state.stage_progress = 0.0
+        self.state.message = "Bereit für Training. Noch kein passender Lauf geladen."
+        self.state.error = None
+        self.state.stage_status = {s: "pending" for s in STAGES}
+        self.state.stage_progresses = {s: 0.0 for s in STAGES}
+        self.state.log("Idle: Es wird nicht automatisch trainiert. Warte auf „Training starten“.")
+        return "idle"
+
     def start_or_load(self, retrain: bool = False, refresh_data: bool = False) -> str:
         with self.lock:
             if self.is_running():
@@ -399,10 +700,23 @@ class Runtime:
             with self.model_lock:
                 self.model = model
                 self.model_ready = True
+                self.model_step = int(payload.get("step")) if payload.get("step") is not None else self.model_step
+                self.model_val_loss = payload.get("val_loss")
+                self.model_source = "model_best.pt"
             self.state.log(
                 "Modell geladen: der Generator ist ab jetzt nutzbar, "
                 "auch wenn Cluster/Metriken noch berechnet werden."
             )
+            if cfg.live.enabled and (
+                not self.live_ready
+                or (self.model_step is not None and self.live_meta.get("checkpoint_step") != self.model_step)
+            ):
+                self._start_live_build(
+                    checkpoint_path=self.run_dir / "model_best.pt",
+                    step=self.model_step,
+                    full=False,
+                    label="sample",
+                )
 
             self.state.set_stage("activations", "Aktivierungen ...", 0.0)
             self.activation_index = extract_activations(
@@ -458,10 +772,14 @@ class Runtime:
         with self.model_lock:
             self.model = model
             self.model_ready = True
+            self.model_step = step
+            self.model_val_loss = val_loss
+            self.model_source = path.name
         self.state.log(
             f"Checkpoint step {step} geladen: der Generator ist ab jetzt nutzbar "
             f"(val_loss={val_loss})."
         )
+        self._maybe_start_live_build(path, step)
 
     def _build_all_clusters(self, state: Optional[State] = None) -> None:
         specs = self.specs()
@@ -505,10 +823,13 @@ class Runtime:
             if not self.metrics_index:
                 self.metrics_index = load_metrics_index(cfg)
             if self.model is None:
-                model, _ = load_best_model(cfg, self.device)
+                model, payload = load_best_model(cfg, self.device)
                 model.set_mlp_mode(cfg.activations.mlp_mode)
                 with self.model_lock:
                     self.model = model
+                    self.model_step = int(payload.get("step")) if payload.get("step") is not None else self.model_step
+                    self.model_val_loss = payload.get("val_loss")
+                    self.model_source = "model_best.pt"
             with self.model_lock:
                 self.model_ready = True
             self.scorer = Scorer(cfg)
@@ -537,6 +858,190 @@ class Runtime:
                 )
 
     # ---------------------------------------------------------- config patch
+    # -------------------------------------------------------- live / models
+    def trigger_live_build(self, full: bool = False) -> Dict[str, Any]:
+        if not self.model_ready or self.model is None:
+            raise RuntimeError(self.readiness()["actionable"])
+        with self.model_lock:
+            model = self.model
+        started = self._start_live_build(
+            model=model,
+            step=self.model_step,
+            full=full,
+            label="full" if full else "sample",
+        )
+        return {
+            "ok": started,
+            "started": started,
+            "full": bool(full),
+            "message": (
+                "Live-Feature-Space gestartet."
+                if started
+                else "Es läuft bereits ein Live-Build. Warte auf dessen Abschluss."
+            ),
+            "readiness": self.readiness(),
+            "status": self.status(),
+        }
+
+    def _tokenizer_sha(self) -> str:
+        path = self.run_dir / "tokenizer.json"
+        if not path.exists():
+            return ""
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def list_checkpoints(self) -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
+        meta = read_json(self.run_dir / "model_meta.json", default={})
+        hist = read_json(self.run_dir / "training_history.json", default={})
+        best_path = self.run_dir / "model_best.pt"
+        if best_path.exists():
+            tr = meta.get("training", {})
+            out.append(
+                {
+                    "name": "model_best",
+                    "file": "model_best.pt",
+                    "kind": "builtin",
+                    "step": tr.get("best_step"),
+                    "val_loss": tr.get("best_val_loss"),
+                    "size": best_path.stat().st_size,
+                }
+            )
+        last_path = self.run_dir / "model_last.pt"
+        if last_path.exists():
+            out.append(
+                {
+                    "name": "model_last",
+                    "file": "model_last.pt",
+                    "kind": "builtin",
+                    "step": hist.get("steps"),
+                    "val_loss": hist.get("last_val_loss"),
+                    "size": last_path.stat().st_size,
+                }
+            )
+        cdir = self.run_dir / "checkpoints"
+        if cdir.exists():
+            for sidecar in sorted(cdir.glob("*.json")):
+                data = read_json(sidecar, default={})
+                pt = cdir / data.get("file", sidecar.stem + ".pt")
+                if not pt.exists():
+                    continue
+                out.append(
+                    {
+                        "name": data.get("name", sidecar.stem),
+                        "file": str(pt.relative_to(self.run_dir)),
+                        "kind": "saved",
+                        "step": data.get("step"),
+                        "val_loss": data.get("val_loss"),
+                        "size": pt.stat().st_size,
+                        "created_at": data.get("created_at"),
+                    }
+                )
+        return out
+
+    def save_checkpoint(self, name: str) -> Dict[str, Any]:
+        if not self.model_ready or self.model is None:
+            raise RuntimeError("Kein Modell geladen. Warte auf einen Checkpoint oder starte das Training.")
+        safe = re.sub(r"[^A-Za-z0-9._-]+", "_", name or "").strip("._-")
+        if not safe:
+            safe = f"checkpoint_{int(time.time())}"
+        cdir = ensure_dir(self.run_dir / "checkpoints")
+        path = cdir / f"{safe}.pt"
+        save_model(
+            path,
+            self.model,
+            int(self.model_step or 0),
+            self.model_val_loss,
+            extra={
+                "name": safe,
+                "tokenizer_sha": self._tokenizer_sha(),
+                "source": "manual",
+            },
+        )
+        sidecar = {
+            "name": safe,
+            "file": path.name,
+            "step": self.model_step,
+            "val_loss": self.model_val_loss,
+            "created_at": now_iso(),
+            "tokenizer_sha": self._tokenizer_sha(),
+            "model_config": dict(self.model.cfg.__dict__),
+            "vocab_size": int(self.model.vocab_size),
+        }
+        write_json(cdir / f"{safe}.json", sidecar)
+        self.state.log(f"Modell gespeichert: checkpoints/{safe}.pt")
+        return {"ok": True, "checkpoint": sidecar, "checkpoints": self.list_checkpoints()}
+
+    def load_checkpoint(self, name: str) -> Dict[str, Any]:
+        name = str(name or "")
+        candidates: Dict[str, Path] = {
+            "model_best": self.run_dir / "model_best.pt",
+            "model_last": self.run_dir / "model_last.pt",
+        }
+        cdir = self.run_dir / "checkpoints"
+        if cdir.exists():
+            for pt in cdir.glob("*.pt"):
+                candidates[pt.stem] = pt
+        if name not in candidates or not candidates[name].exists():
+            raise RuntimeError(
+                f"Checkpoint '{name}' nicht gefunden. Verfügbar: {', '.join(sorted(candidates)) or 'keine'}."
+            )
+        path = candidates[name]
+        sidecar = read_json(cdir / f"{name}.json", default={}) if (cdir / f"{name}.json").exists() else {}
+        if sidecar.get("tokenizer_sha"):
+            current = self._tokenizer_sha()
+            if current and sidecar["tokenizer_sha"] != current:
+                raise RuntimeError(
+                    "Dieser Checkpoint wurde mit einem anderen Tokenizer trainiert. "
+                    "Lade ihn in einem Run mit passendem Tokenizer oder starte einen neuen Run."
+                )
+        model, payload = load_model(path, device=self.device)
+        model.set_mlp_mode(self.config.activations.mlp_mode)
+        saved_cfg = sidecar.get("model_config") or payload.get("model_config") or {}
+        current_cfg = self.config.model.__dict__
+        for key in ["n_layers", "n_heads", "d_model", "d_ff", "context_length"]:
+            if key in saved_cfg and int(saved_cfg[key]) != int(current_cfg[key]):
+                raise RuntimeError(
+                    f"Checkpoint passt nicht zur aktuellen Modell-Config: {key} "
+                    f"{saved_cfg[key]} im Checkpoint vs. {current_cfg[key]} aktuell. "
+                    "Passe die Hyperparameter an oder starte einen neuen Run."
+                )
+        with self.model_lock:
+            self.model = model
+            self.model_ready = True
+            self.model_step = int(payload.get("step") or sidecar.get("step") or 0)
+            self.model_val_loss = payload.get("val_loss", sidecar.get("val_loss"))
+            self.model_source = str(path)
+        with self.live_lock:
+            self.live_config = None
+            self.live_scorer = None
+            self.live_token_data = None
+            self.live_stats_index = {}
+            self.live_metrics_index = {}
+            self.live_activation_index = {}
+            self.live_meta = {}
+            self.live_ready = False
+        self.ready = False
+        self.scorer = None
+        self.cluster_models = {}
+        self.state.stage = "ready"
+        self.state.message = (
+            f"Checkpoint '{name}' geladen. Live-Feature-Space wird für dieses Modell berechnet."
+        )
+        self.state.log(
+            f"Checkpoint '{name}' geladen (step {self.model_step}); "
+            "volle Artefakte gelten nicht mehr, Live-Scores werden berechnet."
+        )
+        started = self._start_live_build(
+            model=model, step=self.model_step, full=False, label="checkpoint"
+        )
+        return {
+            "ok": True,
+            "checkpoint": name,
+            "live_started": started,
+            "readiness": self.readiness(),
+            "status": self.status(),
+        }
+
     def apply_patch(self, patch: Dict[str, Any], action: str = "clusters") -> Dict[str, Any]:
         with self.lock:
             if self.is_running():
@@ -554,6 +1059,10 @@ class Runtime:
             model_changed = new.model_fingerprint() != old.model_fingerprint()
             activation_changed = new.activation_fingerprint() != old.activation_fingerprint()
             stats_changed = stats_fingerprint(new) != stats_fingerprint(old)
+
+            if action == "save":
+                self.state.log("Config gespeichert (ohne Lauf).")
+                return {"action": "save", "started": False}
 
             if action == "retrain" or model_changed or activation_changed or stats_changed:
                 self.ready = False
@@ -625,6 +1134,14 @@ class Runtime:
         snap["ready"] = self.ready
         snap["model_ready"] = self.model_ready
         snap["running"] = self.is_running()
+        snap["readiness"] = self.readiness()
+        snap["live"] = {
+            **self.live_state.snapshot(),
+            "ready": self.live_ready,
+            "meta": dict(self.live_meta),
+        }
+        snap["model_step"] = self.model_step
+        snap["model_source"] = self.model_source
         snap["device"] = str(self.device)
         snap["run_dir"] = str(self.run_dir)
         snap["config"] = jsonable(self.config.to_dict())
@@ -648,27 +1165,42 @@ class Runtime:
 
     # ----------------------------------------------------------- overview
     def overview(self) -> Dict[str, Any]:
-        self.ensure_loaded()
+        src = self._active_source()
+        if src is None:
+            return {
+                "overall": {},
+                "specs": [],
+                "source": None,
+                "readiness": self.readiness(),
+            }
+        cfg = src["config"]
+        metrics_index = src["metrics_index"]
         return {
-            "overall": jsonable(self.metrics_index.get("overall", {})),
-            "specs": jsonable(self.metrics_index.get("specs", [])),
-            "weights": jsonable(self.config.metrics.weights),
-            "train_sample_size": self.metrics_index.get("train_sample_size", 0),
-            "val_sample_size": self.metrics_index.get("val_sample_size", 0),
-            "cluster_mode": self.config.clustering.grid_mode,
-            "n_bins": self.config.clustering.n_bins,
-            "config": jsonable(self.config.to_dict()),
+            "overall": jsonable(metrics_index.get("overall", {})),
+            "specs": jsonable(metrics_index.get("specs", [])),
+            "weights": jsonable(cfg.metrics.weights),
+            "train_sample_size": metrics_index.get("train_sample_size", 0),
+            "val_sample_size": metrics_index.get("val_sample_size", 0),
+            "cluster_mode": cfg.clustering.grid_mode,
+            "n_bins": cfg.clustering.n_bins,
+            "source": src["name"],
+            "source_meta": jsonable(src["meta"]),
+            "readiness": self.readiness(),
+            "config": jsonable(cfg.to_dict()),
         }
 
     # ----------------------------------------------------------- space data
     def space_list(self) -> List[Dict[str, Any]]:
-        self.ensure_loaded()
+        src = self._active_source()
+        if src is None:
+            return []
+        cfg = src["config"]
         metrics_specs = {
             (str(s["space"]), int(s["layer"])): s
-            for s in self.metrics_index.get("specs", [])
+            for s in src["metrics_index"].get("specs", [])
         }
         out = []
-        for spec in self.specs():
+        for spec in src["activation_index"].get("specs", []):
             key = _spec_key(spec)
             m = metrics_specs.get(key, {})
             out.append(
@@ -678,9 +1210,10 @@ class Runtime:
                     "dim": int(spec["dim"]),
                     "label": spec.get("label", f"{spec['space']} L{spec['layer']}"),
                     "n_clusters": m.get("n_clusters"),
-                    "cluster_mode": m.get("mode", self.config.clustering.grid_mode),
+                    "cluster_mode": m.get("mode", cfg.clustering.grid_mode),
                     "train_summary": m.get("train", {}),
                     "val_summary": m.get("val", {}),
+                    "source": src["name"],
                 }
             )
         return out
@@ -692,26 +1225,26 @@ class Runtime:
         mode: Optional[str] = None,
         n_bins: Optional[int] = None,
     ) -> Dict[str, Any]:
-        self.ensure_loaded()
-        self._spec_by_key(space, layer)
-        mode = mode or self.config.clustering.grid_mode
-        n_bins = int(n_bins if n_bins is not None else self.config.clustering.n_bins)
-        stats = load_stats(self.config, space, layer)
-        pca_coords = load_pca_coords(self.config, space, layer)
-        train_idx, val_idx = split_indices(self.token_data, self.config.activations.exclude_special)
-        cm = self.scorer.cluster_model(space, layer, mode=mode, n_bins=n_bins)
+        src = self._active_source()
+        if src is None:
+            raise RuntimeError(self.readiness()["actionable"])
+        cfg = src["config"]
+        scorer = src["scorer"]
+        token_data = src["token_data"]
+        stats_index = src["stats_index"]
+        metrics_index = src["metrics_index"]
+        self._active_spec(src, space, layer)
+        mode = mode or cfg.clustering.grid_mode
+        n_bins = int(n_bins if n_bins is not None else cfg.clustering.n_bins)
+        stats = load_stats(cfg, space, layer)
+        pca_coords = load_pca_coords(cfg, space, layer)
+        train_idx, val_idx = split_indices(token_data, cfg.activations.exclude_special)
+        cm = scorer.cluster_model(space, layer, mode=mode, n_bins=n_bins)
         summary = cm.summary(top_k=30)
-        viz = build_viz_grid(
-            self.config,
-            space,
-            layer,
-            stats,
-            pca_coords,
-            train_idx,
-        )
+        viz = build_viz_grid(cfg, space, layer, stats, pca_coords, train_idx)
         sweep = cluster_sweep(
-            self.config,
-            self.stats_index,
+            cfg,
+            stats_index,
             space,
             layer,
             mode=mode,
@@ -720,21 +1253,18 @@ class Runtime:
         metrics_summary = next(
             (
                 s
-                for s in self.metrics_index.get("specs", [])
+                for s in metrics_index.get("specs", [])
                 if str(s["space"]) == space and int(s["layer"]) == int(layer)
             ),
             {},
         )
         if mode == "kmeans":
-            expected_n = self.config.clustering.kmeans_clusters
+            expected_n = cfg.clustering.kmeans_clusters
         elif mode == "pq":
-            expected_n = self.config.clustering.pq_codebook_size
+            expected_n = cfg.clustering.pq_codebook_size
         else:
-            expected_n = self.config.clustering.n_bins
-        stale = (
-            mode != self.config.clustering.grid_mode
-            or n_bins != expected_n
-        )
+            expected_n = cfg.clustering.n_bins
+        stale = mode != cfg.clustering.grid_mode or n_bins != expected_n
         return {
             "space": space,
             "layer": int(layer),
@@ -755,8 +1285,8 @@ class Runtime:
                 for name in ["mean", "std", "min", "max", "q_low", "q_high", "q50", "q95", "q99"]
                 if name in stats
             },
-            "bin_low_q": self.config.clustering.bin_low_q,
-            "bin_high_q": self.config.clustering.bin_high_q,
+            "bin_low_q": cfg.clustering.bin_low_q,
+            "bin_high_q": cfg.clustering.bin_high_q,
             "knn": {
                 "space": str(stats["knn_space"]),
                 "dims": int(stats["knn_dims"]),
@@ -764,8 +1294,11 @@ class Runtime:
                 "ref_size": int(stats["knn_ref_size"]),
                 "calib_size": int(stats["knn_calib_size"]),
             },
-            "weights": self.config.metrics.weights,
-            "config": jsonable(self.config.to_dict()),
+            "weights": cfg.metrics.weights,
+            "source": src["name"],
+            "source_meta": jsonable(src["meta"]),
+            "readiness": self.readiness(),
+            "config": jsonable(cfg.to_dict()),
         }
 
     def space_points(
@@ -776,19 +1309,23 @@ class Runtime:
         mode: Optional[str] = None,
         n_bins: Optional[int] = None,
     ) -> Dict[str, Any]:
-        self.ensure_loaded()
-        self._spec_by_key(space, layer)
-        mode = mode or self.config.clustering.grid_mode
-        n_bins = int(n_bins if n_bins is not None else self.config.clustering.n_bins)
-        coords = load_pca_coords(self.config, space, layer, mmap_mode="r")
-        tokens = np.load(self.run_dir / "tokens.npy", mmap_mode="r")
-        split = np.load(self.run_dir / "split.npy", mmap_mode="r")
-        metrics = load_metrics(self.config, space, layer)
-        stats = load_stats(self.config, space, layer)
-        train_idx, val_idx = split_indices(self.token_data, self.config.activations.exclude_special)
+        src = self._active_source()
+        if src is None:
+            raise RuntimeError(self.readiness()["actionable"])
+        cfg = src["config"]
+        scorer = src["scorer"]
+        token_data = src["token_data"]
+        run_dir = src["run_dir"]
+        self._active_spec(src, space, layer)
+        mode = mode or cfg.clustering.grid_mode
+        n_bins = int(n_bins if n_bins is not None else cfg.clustering.n_bins)
+        coords = load_pca_coords(cfg, space, layer, mmap_mode="r")
+        tokens = np.load(Path(run_dir) / "tokens.npy", mmap_mode="r")
+        metrics = load_metrics(cfg, space, layer)
+        stats = load_stats(cfg, space, layer)
+        train_idx, val_idx = split_indices(token_data, cfg.activations.exclude_special)
 
-        rng = np.random.default_rng(self.config.activations.seed + 991)
-        # Background points for density/context.
+        rng = np.random.default_rng(cfg.activations.seed + 991)
         bg_train_n = min(len(train_idx), max(1000, sample // 2))
         bg_val_n = min(len(val_idx), max(500, sample // 4))
         bg_train = (
@@ -802,9 +1339,13 @@ class Runtime:
             else val_idx
         )
         background_idx = np.concatenate([bg_train, bg_val]) if bg_val.size else bg_train
-        background_split = np.concatenate(
-            [np.zeros(len(bg_train), dtype=np.int8), np.ones(len(bg_val), dtype=np.int8)]
-        ) if bg_val.size else np.zeros(len(bg_train), dtype=np.int8)
+        background_split = (
+            np.concatenate(
+                [np.zeros(len(bg_train), dtype=np.int8), np.ones(len(bg_val), dtype=np.int8)]
+            )
+            if bg_val.size
+            else np.zeros(len(bg_train), dtype=np.int8)
+        )
         bg_coords = np.asarray(coords[background_idx, :3], dtype=np.float32)
 
         metric_points: List[Dict[str, Any]] = []
@@ -825,7 +1366,6 @@ class Runtime:
             coord_arr = np.asarray(coords[idx_arr, :3], dtype=np.float32)
             token_arr = np.asarray(tokens[idx_arr])
             for j, (idx, tag, score, row) in enumerate(pairs):
-                m = metrics
                 item = {
                     "idx": int(idx),
                     "split": int(tag),
@@ -841,37 +1381,46 @@ class Runtime:
                         continue
                     item.update(
                         {
-                            "coverage": float(m.get(prefix + "coverage", np.zeros(0))[row]) if len(m.get(prefix + "coverage", [])) > row else 0.0,
-                            "p_cell": float(m.get(prefix + "p_cell", np.zeros(0))[row]) if len(m.get(prefix + "p_cell", [])) > row else 0.0,
-                            "p_global": float(m.get(prefix + "p_global", np.zeros(0))[row]) if len(m.get(prefix + "p_global", [])) > row else 0.0,
-                            "p_knn": float(m.get(prefix + "p_knn", np.zeros(0))[row]) if len(m.get(prefix + "p_knn", [])) > row else 0.0,
-                            "range_fraction": float(m.get(prefix + "range_fraction", np.zeros(0))[row]) if len(m.get(prefix + "range_fraction", [])) > row else 0.0,
-                            "cluster_id": int(m.get(prefix + "cluster_id", np.zeros(0))[row]) if len(m.get(prefix + "cluster_id", [])) > row else -1,
+                            "coverage": float(metrics.get(prefix + "coverage", np.zeros(0))[row]) if len(metrics.get(prefix + "coverage", [])) > row else 0.0,
+                            "p_cell": float(metrics.get(prefix + "p_cell", np.zeros(0))[row]) if len(metrics.get(prefix + "p_cell", [])) > row else 0.0,
+                            "p_global": float(metrics.get(prefix + "p_global", np.zeros(0))[row]) if len(metrics.get(prefix + "p_global", [])) > row else 0.0,
+                            "p_knn": float(metrics.get(prefix + "p_knn", np.zeros(0))[row]) if len(metrics.get(prefix + "p_knn", [])) > row else 0.0,
+                            "range_fraction": float(metrics.get(prefix + "range_fraction", np.zeros(0))[row]) if len(metrics.get(prefix + "range_fraction", [])) > row else 0.0,
+                            "cluster_id": int(metrics.get(prefix + "cluster_id", np.zeros(0))[row]) if len(metrics.get(prefix + "cluster_id", [])) > row else -1,
                         }
                     )
                 metric_points.append(item)
 
-        viz = build_viz_grid(
-            self.config, space, layer, stats, coords, train_idx
-        )
+        viz = build_viz_grid(cfg, space, layer, stats, coords, train_idx)
         bg_xy = bg_coords[:, :2]
-        all_xy = np.concatenate([bg_xy, np.asarray([[p["x"], p["y"]] for p in metric_points], dtype=np.float32)], axis=0) if metric_points else bg_xy
-        bounds = {
-            "x": [float(np.nanmin(all_xy[:, 0])), float(np.nanmax(all_xy[:, 0]))],
-            "y": [float(np.nanmin(all_xy[:, 1])), float(np.nanmax(all_xy[:, 1]))],
-        } if all_xy.size else {"x": [-1, 1], "y": [-1, 1]}
+        all_xy = (
+            np.concatenate(
+                [bg_xy, np.asarray([[p["x"], p["y"]] for p in metric_points], dtype=np.float32)],
+                axis=0,
+            )
+            if metric_points
+            else bg_xy
+        )
+        bounds = (
+            {
+                "x": [float(np.nanmin(all_xy[:, 0])), float(np.nanmax(all_xy[:, 0]))],
+                "y": [float(np.nanmin(all_xy[:, 1])), float(np.nanmax(all_xy[:, 1]))],
+            }
+            if all_xy.size
+            else {"x": [-1, 1], "y": [-1, 1]}
+        )
         if mode == "kmeans":
-            expected_n = self.config.clustering.kmeans_clusters
+            expected_n = cfg.clustering.kmeans_clusters
         elif mode == "pq":
-            expected_n = self.config.clustering.pq_codebook_size
+            expected_n = cfg.clustering.pq_codebook_size
         else:
-            expected_n = self.config.clustering.n_bins
+            expected_n = cfg.clustering.n_bins
         return {
             "space": space,
             "layer": int(layer),
             "mode": mode,
             "n_bins": n_bins,
-            "stale_metrics": mode != self.config.clustering.grid_mode or n_bins != expected_n,
+            "stale_metrics": mode != cfg.clustering.grid_mode or n_bins != expected_n,
             "background": {
                 "x": bg_coords[:, 0].astype(float).tolist(),
                 "y": bg_coords[:, 1].astype(float).tolist() if bg_coords.shape[1] > 1 else [],
@@ -887,7 +1436,10 @@ class Runtime:
             "n_train": int(len(train_idx)),
             "n_val": int(len(val_idx)),
             "metrics_available": bool(metrics),
-            "config": jsonable(self.config.to_dict()),
+            "source": src["name"],
+            "source_meta": jsonable(src["meta"]),
+            "readiness": self.readiness(),
+            "config": jsonable(cfg.to_dict()),
         }
 
     def raw_points(
@@ -898,17 +1450,21 @@ class Runtime:
         dim_y: int = 1,
         sample: int = 5000,
     ) -> Dict[str, Any]:
-        self.ensure_loaded()
-        self._spec_by_key(space, layer)
-        X = load_activation(self.config, space, layer, mmap_mode="r")
+        src = self._active_source()
+        if src is None:
+            raise RuntimeError(self.readiness()["actionable"])
+        cfg = src["config"]
+        run_dir = src["run_dir"]
+        self._active_spec(src, space, layer)
+        X = load_activation(cfg, space, layer, mmap_mode="r")
         d = int(X.shape[1])
         dim_x = max(0, min(d - 1, int(dim_x)))
         dim_y = max(0, min(d - 1, int(dim_y)))
-        tokens = np.load(self.run_dir / "tokens.npy", mmap_mode="r")
-        metrics = load_metrics(self.config, space, layer)
-        stats = load_stats(self.config, space, layer)
-        train_idx, val_idx = split_indices(self.token_data, self.config.activations.exclude_special)
-        rng = np.random.default_rng(self.config.activations.seed + 31337)
+        tokens = np.load(Path(run_dir) / "tokens.npy", mmap_mode="r")
+        metrics = load_metrics(cfg, space, layer)
+        stats = load_stats(cfg, space, layer)
+        train_idx, val_idx = split_indices(src["token_data"], cfg.activations.exclude_special)
+        rng = np.random.default_rng(cfg.activations.seed + 31337)
 
         bg_train_n = min(len(train_idx), max(1000, sample // 2))
         bg_val_n = min(len(val_idx), max(500, sample // 4))
@@ -974,7 +1530,10 @@ class Runtime:
                 "min": [float(stats["min"][dim_x]), float(stats["min"][dim_y])],
                 "max": [float(stats["max"][dim_x]), float(stats["max"][dim_y])],
             },
-            "config": jsonable(self.config.to_dict()),
+            "source": src["name"],
+            "source_meta": jsonable(src["meta"]),
+            "readiness": self.readiness(),
+            "config": jsonable(cfg.to_dict()),
         }
 
     def token_detail(
@@ -985,21 +1544,43 @@ class Runtime:
         mode: Optional[str] = None,
         n_bins: Optional[int] = None,
     ) -> Dict[str, Any]:
-        self.ensure_loaded()
-        self._spec_by_key(space, layer)
-        mode = mode or self.config.clustering.grid_mode
-        n_bins = int(n_bins if n_bins is not None else self.config.clustering.n_bins)
-        X = load_activation(self.config, space, layer, mmap_mode="r")
-        coords = load_pca_coords(self.config, space, layer, mmap_mode="r")
-        stats = load_stats(self.config, space, layer)
+        src = self._active_source()
+        if src is None:
+            raise RuntimeError(self.readiness()["actionable"])
+        cfg = src["config"]
+        scorer = src["scorer"]
+        run_dir = src["run_dir"]
+        self._active_spec(src, space, layer)
+        mode = mode or cfg.clustering.grid_mode
+        n_bins = int(n_bins if n_bins is not None else cfg.clustering.n_bins)
+        X = load_activation(cfg, space, layer, mmap_mode="r")
+        coords = load_pca_coords(cfg, space, layer, mmap_mode="r")
+        stats = load_stats(cfg, space, layer)
         x = np.asarray(X[int(index)], dtype=np.float32)
         x_pca = np.asarray(coords[int(index)], dtype=np.float32)
-        cm = self.scorer.cluster_model(space, layer, mode=mode, n_bins=n_bins)
-        score = self.scorer.score_one(space, layer, x, x_pca=x_pca, cluster_model=cm)
-        token_id = int(np.load(self.run_dir / "tokens.npy", mmap_mode="r")[int(index)])
-        split = int(np.load(self.run_dir / "split.npy", mmap_mode="r")[int(index)])
-        paragraph_id = int(np.load(self.run_dir / "paragraph_ids.npy", mmap_mode="r")[int(index)])
+        cm = scorer.cluster_model(space, layer, mode=mode, n_bins=n_bins)
+        score = scorer.score_one(space, layer, x, x_pca=x_pca, cluster_model=cm)
+        token_id = int(np.load(Path(run_dir) / "tokens.npy", mmap_mode="r")[int(index)])
+        split = int(np.load(Path(run_dir) / "split.npy", mmap_mode="r")[int(index)])
+        try:
+            paragraph_id = int(np.load(Path(run_dir) / "paragraph_ids.npy", mmap_mode="r")[int(index)])
+        except Exception:
+            paragraph_id = -1
         n_show = min(32, int(x.size))
+        all_specs: Dict[str, Any] = {}
+        for spec in src["activation_index"].get("specs", []):
+            s_space = str(spec["space"])
+            s_layer = int(spec["layer"])
+            try:
+                sx = np.asarray(load_activation(cfg, s_space, s_layer, mmap_mode="r")[int(index)], dtype=np.float32)
+                s_coords = load_pca_coords(cfg, s_space, s_layer, mmap_mode="r")
+                sx_pca = np.asarray(s_coords[int(index)], dtype=np.float32)
+                s_cm = scorer.cluster_model(s_space, s_layer, mode=mode, n_bins=n_bins)
+                all_specs[f"{s_space}:L{s_layer}"] = jsonable(
+                    scorer.score_one(s_space, s_layer, sx, x_pca=sx_pca, cluster_model=s_cm)
+                )
+            except Exception as exc:  # noqa: BLE001
+                all_specs[f"{s_space}:L{s_layer}"] = {"error": str(exc)}
         return {
             "space": space,
             "layer": int(layer),
@@ -1009,6 +1590,7 @@ class Runtime:
             "split": split,
             "paragraph_id": paragraph_id,
             "score": jsonable(score),
+            "all_specs": all_specs,
             "pca": [float(v) for v in x_pca[:3]],
             "values": [float(v) for v in x[:n_show]],
             "dim_stats": {
@@ -1018,13 +1600,22 @@ class Runtime:
             },
             "mode": mode,
             "n_bins": n_bins,
-            "config": jsonable(self.config.to_dict()),
+            "source": src["name"],
+            "source_meta": jsonable(src["meta"]),
+            "readiness": self.readiness(),
+            "config": jsonable(cfg.to_dict()),
         }
 
     # ------------------------------------------------------------ generation
-    def _extract_vectors(self, acts: Dict[str, Any], logits: torch.Tensor, pos: int) -> Dict[Tuple[str, int], np.ndarray]:
+    def _extract_vectors(
+        self,
+        acts: Dict[str, Any],
+        logits: torch.Tensor,
+        pos: int,
+        specs: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[Tuple[str, int], np.ndarray]:
         out: Dict[Tuple[str, int], np.ndarray] = {}
-        for spec in self.specs():
+        for spec in (specs if specs is not None else self.specs()):
             space, layer = str(spec["space"]), int(spec["layer"])
             if space == "residual":
                 arr = acts["residual"][layer]
@@ -1126,6 +1717,7 @@ class Runtime:
         context_length: int,
         stream: bool = False,
         model=None,
+        specs: Optional[List[Dict[str, Any]]] = None,
     ) -> List[Dict[str, Any]]:
         """Collect per-token activation vectors and teacher-forced next-token stats."""
         model = model or self.model
@@ -1151,7 +1743,7 @@ class Runtime:
                     global_pos = window_start + local_pos
                     if global_pos == 0:
                         continue
-                    vecs = self._extract_vectors(acts, logits, local_pos)
+                    vecs = self._extract_vectors(acts, logits, local_pos, specs=specs)
                     logits_row = logits[0, local_pos, :].detach().float().cpu().numpy()
                     next_id = ids[global_pos + 1] if global_pos + 1 < len(ids) else None
                     meta = self._logits_meta(
@@ -1187,6 +1779,11 @@ class Runtime:
         self._require_model()
         with self.model_lock:
             model = self.model
+        src = self._active_source()
+        scoring_available = src is not None
+        scorer = src["scorer"] if src is not None else None
+        cfg = src["config"] if src is not None else self.config
+        specs = self._active_specs(src) if src is not None else []
         rng = np.random.default_rng(int(seed))
         set_seed(int(seed))
         ids_map = special_ids(self.tokenizer)
@@ -1196,7 +1793,7 @@ class Runtime:
         all_ids = [bos] + [int(i) for i in prompt_ids]
         ctx = int(self.config.model.context_length)
 
-        prompt_records = self.collect_sequence(all_ids, ctx, model=model)
+        prompt_records = self.collect_sequence(all_ids, ctx, model=model, specs=specs)
         # collect_sequence returns positions relative to all_ids (bos=0).
         for rec in prompt_records:
             rec["kind"] = "prompt"
@@ -1241,7 +1838,7 @@ class Runtime:
 
                 if step > 0:
                     last_id = int(all_ids[-1])
-                    vecs = self._extract_vectors(acts, logits, logits.shape[1] - 1)
+                    vecs = self._extract_vectors(acts, logits, logits.shape[1] - 1, specs=specs)
                     generated_records.append(
                         {
                             "position": len(prompt_records) + len(generated_records),
@@ -1276,16 +1873,15 @@ class Runtime:
                     break
 
         records = prompt_records + generated_records
-        scoring_available = bool(self.ready and self.scorer is not None and self.metrics_index)
         spec_results: Dict[Tuple[str, int], Dict[str, Any]] = {}
-        if scoring_available:
-            for spec in self.specs():
+        if scoring_available and scorer is not None:
+            for spec in specs:
                 space, layer = str(spec["space"]), int(spec["layer"])
                 if not records:
                     continue
                 vectors = np.stack([r["vectors"][(space, layer)] for r in records], axis=0)
-                cm = self.scorer.cluster_model(space, layer)
-                res = self.scorer.score_arrays(space, layer, vectors, cluster_model=cm)
+                cm = scorer.cluster_model(space, layer)
+                res = scorer.score_arrays(space, layer, vectors, cluster_model=cm)
                 spec_results[(space, layer)] = res
 
         spec_meta = {
@@ -1302,7 +1898,7 @@ class Runtime:
         out_tokens: List[Dict[str, Any]] = []
         for ri, rec in enumerate(records):
             per_spec: Dict[str, Dict[str, Any]] = {}
-            for spec in (self.specs() if scoring_available else []):
+            for spec in (specs if scoring_available else []):
                 space, layer = str(spec["space"]), int(spec["layer"])
                 res = spec_results.get((space, layer))
                 if res is None:
@@ -1321,10 +1917,10 @@ class Runtime:
                     "d_knn": float(res["d_knn"][ri]) if not math.isnan(float(res["d_knn"][ri])) else None,
                     "dist_cell": float(res["dist_cell"][ri]),
                     "cell_count": int(res["cell_count"][ri]),
+                    "cell_fraction": float(res["cell_fraction"][ri]),
                     "cell_key": res["cell_keys"][ri],
                 }
-                # PCA coords for the trajectory, from the stored projection.
-                stats = self.scorer.stats(space, layer)
+                stats = scorer.stats(space, layer)
                 x = rec["vectors"][(space, layer)]
                 x_pca = ((x - stats["pca_mean"]) @ stats["pca_components"]).astype(np.float32)
                 item["pca"] = [float(v) for v in x_pca[:3]]
@@ -1380,6 +1976,9 @@ class Runtime:
             "text": prompt_text + gen_text,
             "stop_reason": stop_reason,
             "scoring_available": scoring_available,
+            "scoring_source": src["name"] if src is not None else None,
+            "scoring_meta": jsonable(src["meta"]) if src is not None else {},
+            "readiness": self.readiness(),
             "tokens": out_tokens,
             "spec_summary": summary_specs,
             "overall": {
@@ -1389,17 +1988,17 @@ class Runtime:
                 "uncertain_tokens": int(sum(1 for s in all_scores if s >= 0.65)),
             },
             "config": {
-                "cluster_mode": self.config.clustering.grid_mode,
-                "n_bins": self.config.clustering.n_bins,
-                "pca_grid_dims": self.config.clustering.pca_grid_dims,
-                "weights": self.config.metrics.weights,
+                "cluster_mode": cfg.clustering.grid_mode,
+                "n_bins": cfg.clustering.n_bins,
+                "pca_grid_dims": cfg.clustering.pca_grid_dims,
+                "weights": cfg.metrics.weights,
                 "knn": {
-                    "k": self.config.activations.knn_k,
-                    "ref_size": self.config.activations.knn_ref_size,
-                    "calib_size": self.config.activations.knn_calib_size,
+                    "k": cfg.activations.knn_k,
+                    "ref_size": cfg.activations.knn_ref_size,
+                    "calib_size": cfg.activations.knn_calib_size,
                 },
-                "bin_low_q": self.config.clustering.bin_low_q,
-                "bin_high_q": self.config.clustering.bin_high_q,
-                "aggregate": self.config.metrics.aggregate,
+                "bin_low_q": cfg.clustering.bin_low_q,
+                "bin_high_q": cfg.clustering.bin_high_q,
+                "aggregate": cfg.metrics.aggregate,
             },
         }

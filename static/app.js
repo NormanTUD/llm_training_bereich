@@ -496,6 +496,7 @@ function renderHPForm() {
         else if (f.type === "int") val = parseInt(input.value, 10);
         else if (f.type === "float") val = parseFloat(input.value);
         else if (f.type === "select" && f.options.length && typeof f.options[0] === "number") val = Number(input.value);
+        else if (f.type === "divisors") val = Number(input.value);
         else if (f.type === "list") val = input.value.split(",").map((x) => parseInt(x.trim(), 10)).filter((x) => !Number.isNaN(x));
         else val = input.value;
         if (typeof val === "number" && Number.isNaN(val)) val = 0;

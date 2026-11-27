@@ -175,7 +175,71 @@ class Config:
         return cls.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
 
     # ------------------------------------------------------------ validation
+    def _coerce_numeric(self) -> None:
+        for obj in [
+            self.data,
+            self.tokenizer,
+            self.model,
+            self.train,
+            self.activations,
+            self.clustering,
+            self.metrics,
+            self.live,
+            self.server,
+        ]:
+            hints = get_type_hints(type(obj))
+            for f in dataclasses.fields(obj):
+                val = getattr(obj, f.name)
+                ftype = hints.get(f.name)
+                if ftype is int and not isinstance(val, bool):
+                    try:
+                        setattr(obj, f.name, int(val))
+                    except (TypeError, ValueError):
+                        raise ValueError(
+                            f"{type(obj).__name__}.{f.name} muss eine ganze Zahl sein "
+                            f"(aktuell: {val!r})."
+                        ) from None
+                elif ftype is float:
+                    try:
+                        setattr(obj, f.name, float(val))
+                    except (TypeError, ValueError):
+                        raise ValueError(
+                            f"{type(obj).__name__}.{f.name} muss eine Zahl sein "
+                            f"(aktuell: {val!r})."
+                        ) from None
+                elif ftype is bool and isinstance(val, str):
+                    setattr(
+                        obj,
+                        f.name,
+                        val.strip().lower() in {"1", "true", "yes", "on"},
+                    )
+                elif getattr(ftype, "__origin__", None) is list:
+                    args = getattr(ftype, "__args__", ())
+                    if args and args[0] is int and isinstance(val, list):
+                        try:
+                            setattr(obj, f.name, [int(x) for x in val])
+                        except (TypeError, ValueError):
+                            raise ValueError(
+                                f"{type(obj).__name__}.{f.name} muss eine Liste "
+                                f"ganzer Zahlen sein (aktuell: {val!r})."
+                            ) from None
+        if not isinstance(self.metrics.weights, dict):
+            raise ValueError(
+                "metrics.weights muss ein Objekt/Dict sein "
+                f"(aktuell: {self.metrics.weights!r})."
+            )
+        try:
+            self.metrics.weights = {
+                str(k): float(v) for k, v in self.metrics.weights.items()
+            }
+        except (TypeError, ValueError):
+            raise ValueError(
+                "metrics.weights muss Zahlen enthalten "
+                f"(aktuell: {self.metrics.weights!r})."
+            ) from None
+
     def validate(self) -> "Config":
+        self._coerce_numeric()
         d, t, m, tr = self.data, self.tokenizer, self.model, self.train
         a, c, me, lv = self.activations, self.clustering, self.metrics, self.live
 

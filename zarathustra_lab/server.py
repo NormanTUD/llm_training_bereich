@@ -251,8 +251,8 @@ class AppHandler(BaseHTTPRequestHandler):
                 {"error": str(exc), "readiness": self.runtime.readiness()},
                 status=503,
             )
-        except ValueError as exc:
-            self._send_error_json(str(exc), status=400)
+        except (ValueError, TypeError) as exc:
+            self._send_error_json(f"Ungültige Config: {exc}", status=400)
         except Exception:
             self._send_error_json(traceback.format_exc(), status=500)
 

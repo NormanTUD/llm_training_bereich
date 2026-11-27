@@ -243,6 +243,7 @@ function initControls() {
   $("btnRetrain").addEventListener("click", () => applyDraftAndStart("retrain"));
   $("btnRefreshData").addEventListener("click", () => applyDraftAndStart("refresh"));
   $("btnStop").addEventListener("click", stopRun);
+  $("btnExplainer").addEventListener("click", () => window.open("/explainer", "_blank"));
   $("btnLiveSample").addEventListener("click", () => triggerLiveBuild(false));
   $("btnLiveFull").addEventListener("click", () => triggerLiveBuild(true));
   $("btnSaveCheckpoint").addEventListener("click", saveCheckpoint);

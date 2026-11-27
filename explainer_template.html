@@ -1,0 +1,519 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Residual Feature Space</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #04060a; }
+  body {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    background:
+      radial-gradient(1200px 800px at 50% 42%, rgba(96,165,250,0.08), transparent 60%),
+      radial-gradient(900px 700px at 80% 80%, rgba(192,132,252,0.07), transparent 60%),
+      #04060a;
+  }
+  #c { display: block; width: 100vw; height: 100vh; }
+  #vignette {
+    position: fixed; inset: 0; pointer-events: none;
+    background: radial-gradient(circle at 50% 45%, transparent 0%, rgba(0,0,0,0.62) 100%);
+  }
+  #grain {
+    position: fixed; inset: 0; pointer-events: none; opacity: 0.18; mix-blend-mode: overlay;
+    background-image: repeating-linear-gradient(0deg, rgba(255,255,255,0.035) 0px, rgba(255,255,255,0.035) 1px, transparent 1px, transparent 3px);
+  }
+  #controls {
+    position: fixed; left: 22px; bottom: 22px; display: flex; align-items: center; gap: 10px; z-index: 5;
+  }
+  .layer-dot {
+    width: 34px; height: 34px; border-radius: 50%; cursor: pointer;
+    display: grid; place-items: center; font-size: 10px; letter-spacing: -0.5px;
+    color: rgba(231,237,245,0.55);
+    border: 1px solid rgba(255,255,255,0.13);
+    background: rgba(255,255,255,0.025);
+    backdrop-filter: blur(10px);
+    transition: color .35s ease, background .35s ease, box-shadow .35s ease, border-color .35s ease, transform .2s ease;
+  }
+  .layer-dot:hover { transform: translateY(-1px); color: #e7edf5; }
+  .layer-dot.active {
+    color: #04100b;
+    background: linear-gradient(135deg, #6ee7b7, #60a5fa);
+    border-color: transparent;
+    box-shadow: 0 0 26px rgba(110,231,183,0.55), 0 0 80px rgba(96,165,250,0.18);
+  }
+  #play {
+    position: fixed; right: 24px; bottom: 22px; z-index: 5;
+    width: 46px; height: 46px; border-radius: 50%; cursor: pointer;
+    border: 1px solid rgba(255,255,255,0.14); background: rgba(255,255,255,0.03);
+    backdrop-filter: blur(10px); transition: all .25s ease;
+  }
+  #play:hover { border-color: rgba(110,231,183,0.5); box-shadow: 0 0 30px rgba(110,231,183,0.2); }
+  #play::before {
+    content: ""; position: absolute; left: 18px; top: 14px;
+    border-left: 14px solid #d9f99d; border-top: 9px solid transparent; border-bottom: 9px solid transparent;
+    filter: drop-shadow(0 0 8px rgba(110,231,183,0.6));
+  }
+  #play.playing::before {
+    left: 15px; top: 14px; width: 6px; height: 18px; border: 0;
+    background: #6ee7b7; box-shadow: 14px 0 0 #6ee7b7, 0 0 18px rgba(110,231,183,0.7);
+  }
+  #progress {
+    position: fixed; left: 0; right: 0; bottom: 0; height: 2px; z-index: 4;
+    background: rgba(255,255,255,0.05);
+  }
+  #bar {
+    height: 100%; width: 0%;
+    background: linear-gradient(90deg, #6ee7b7, #60a5fa, #c084fc);
+    box-shadow: 0 0 14px rgba(110,231,183,0.8);
+    transition: width .06s linear;
+  }
+  #hint {
+    position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%);
+    color: rgba(231,237,245,0.28); font-size: 10px; letter-spacing: 2px;
+    user-select: none; pointer-events: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="vignette"></div>
+<div id="grain"></div>
+<div id="controls"></div>
+<button id="play" aria-label="Play"></button>
+<div id="progress"><div id="bar"></div></div>
+<script>
+window.__errors = [];
+window.addEventListener("error", (event) => {
+  window.__errors.push(String(event.message || event.error || "error"));
+});
+const DATA = __DATA__;
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d", { alpha: true });
+const playBtn = document.getElementById("play");
+const bar = document.getElementById("bar");
+const controls = document.getElementById("controls");
+
+let dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+let W = 0, H = 0;
+let layers = [];
+let currentLayer = 0;
+let targetLayer = 0;
+let fade = 1;
+let t = 0;
+let playing = true;
+let lastTime = 0;
+let holdUntil = 0;
+let sparks = [];
+let lastTokenIndex = -1;
+let tokenPulse = 0;
+
+const DURATION = 8600;
+const HOLD = 900;
+const PALETTE = [175, 190, 205, 220, 245, 265, 285, 305, 325, 155, 135];
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, u) => a + (b - a) * u;
+const ease = (u) => u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
+const hash = (n) => {
+  const x = Math.sin(n * 127.1 + 311.7) * 43758.5453;
+  return x - Math.floor(x);
+};
+const regionHue = (id) => PALETTE[Math.abs(Number(id) || 0) % PALETTE.length] + hash(id) * 18 - 9;
+
+function resize() {
+  dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+  W = window.innerWidth;
+  H = window.innerHeight;
+  canvas.width = Math.floor(W * dpr);
+  canvas.height = Math.floor(H * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  layers = DATA.layers.map(prepareLayer);
+  buildControls();
+}
+
+function buildControls() {
+  controls.innerHTML = "";
+  DATA.layers.forEach((layer, index) => {
+    const dot = document.createElement("div");
+    dot.className = "layer-dot" + (index === currentLayer ? " active" : "");
+    dot.textContent = String(layer.layer);
+    dot.title = `Layer ${layer.layer}`;
+    dot.addEventListener("click", () => {
+      targetLayer = index;
+      t = 0;
+      holdUntil = 0;
+    });
+    controls.appendChild(dot);
+  });
+}
+
+function prepareLayer(layer, index) {
+  const margin = 0.12;
+  const points = layer.points || [];
+  const cells = layer.cells || [];
+  const trajAll = DATA.trajectory || [];
+  const traj = [];
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  const add = (x, y) => {
+    if (Number.isFinite(x)) { minX = Math.min(minX, x); maxX = Math.max(maxX, x); }
+    if (Number.isFinite(y)) { minY = Math.min(minY, y); maxY = Math.max(maxY, y); }
+  };
+  points.forEach((p) => add(p.x, p.y));
+  cells.forEach((c) => { add(c.center?.[0], c.center?.[1]); });
+  trajAll.forEach((tok) => {
+    const p = tok.perLayer?.[String(layer.layer)];
+    if (p) { add(p.x, p.y); add(p.seed_x, p.seed_y); }
+  });
+  if (!Number.isFinite(minX)) { minX = -1; maxX = 1; minY = -1; maxY = 1; }
+  const spanX = maxX - minX || 1;
+  const spanY = maxY - minY || 1;
+  const span = Math.max(spanX, spanY) * (1 + margin * 2);
+  const cx = (minX + maxX) / 2;
+  const cy = (minY + maxY) / 2;
+  const scale = Math.min(W, H) / span;
+  const toX = (x) => W / 2 + (x - cx) * scale;
+  const toY = (y) => H / 2 - (y - cy) * scale;
+
+  const normPoints = points.map((p) => ({
+    x: toX(p.x), y: toY(p.y),
+    c: Number(p.cluster_id) || 0,
+    f: Number(p.cell_fraction) || 0,
+    token: p.token || "",
+  }));
+  const normCells = cells.map((c) => ({
+    x: toX(c.center[0]), y: toY(c.center[1]),
+    id: Number(c.cluster_id) || 0,
+    count: Number(c.count) || 0,
+    f: Number(c.fraction) || 0,
+    radius: Number(c.radius_q95) || 0,
+  }));
+  trajAll.forEach((tok) => {
+    const p = tok.perLayer?.[String(layer.layer)];
+    if (!p) return;
+    traj.push({
+      x: toX(p.x), y: toY(p.y),
+      seedX: toX(p.seed_x), seedY: toY(p.seed_y),
+      pnn: p.p_nn == null ? 1 : Number(p.p_nn),
+      dnn: p.d_nn == null ? 0 : Number(p.d_nn),
+      cluster: Number(p.cluster) || 0,
+      cellFrac: Number(p.cell_fraction) || 0,
+      token: tok.token || "",
+      kind: tok.kind || "",
+    });
+  });
+
+  const raster = document.createElement("canvas");
+  raster.width = Math.max(160, Math.floor(W / 3));
+  raster.height = Math.max(120, Math.floor(H / 3));
+  const rctx = raster.getContext("2d");
+  const img = rctx.createImageData(raster.width, raster.height);
+  const rw = raster.width, rh = raster.height;
+  for (let py = 0; py < rh; py++) {
+    const sy = (py / rh) * H;
+    for (let px = 0; px < rw; px++) {
+      const sx = (px / rw) * W;
+      let best = -1, bestD = Infinity;
+      for (let i = 0; i < normCells.length; i++) {
+        const c = normCells[i];
+        const dx = sx - c.x, dy = sy - c.y;
+        const d = dx * dx + dy * dy;
+        if (d < bestD) { bestD = d; best = i; }
+      }
+      const o = (py * rw + px) * 4;
+      if (best < 0) {
+        img.data[o + 3] = 0;
+        continue;
+      }
+      const c = normCells[best];
+      const hue = regionHue(c.id);
+      const amp = 0.10 + 0.42 * Math.sqrt(clamp(c.f / 0.18, 0, 1));
+      img.data[o] = Math.floor(80 + 70 * Math.sin((hue / 180) * Math.PI));
+      img.data[o + 1] = Math.floor(90 + 80 * Math.sin(((hue - 60) / 180) * Math.PI));
+      img.data[o + 2] = Math.floor(120 + 90 * Math.sin(((hue - 120) / 180) * Math.PI));
+      img.data[o + 3] = Math.floor(255 * amp);
+    }
+  }
+  rctx.putImageData(img, 0, 0);
+  const glow = document.createElement("canvas");
+  glow.width = rw;
+  glow.height = rh;
+  const gctx = glow.getContext("2d");
+  gctx.filter = "blur(9px)";
+  gctx.drawImage(raster, 0, 0);
+  gctx.filter = "none";
+
+  const pointCanvas = document.createElement("canvas");
+  pointCanvas.width = W;
+  pointCanvas.height = H;
+  const pctx = pointCanvas.getContext("2d");
+  pctx.globalCompositeOperation = "lighter";
+  normPoints.forEach((p) => {
+    const hue = regionHue(p.c);
+    const alpha = 0.16 + 0.65 * clamp(p.f / 0.18, 0, 1);
+    pctx.shadowColor = `hsla(${hue} 100% 70% / ${alpha})`;
+    pctx.shadowBlur = 7;
+    pctx.fillStyle = `hsla(${hue} 100% 72% / ${alpha})`;
+    pctx.beginPath();
+    pctx.arc(p.x, p.y, 1.15 + 1.4 * clamp(p.f / 0.18, 0, 1), 0, Math.PI * 2);
+    pctx.fill();
+  });
+  pctx.shadowBlur = 0;
+  normCells.forEach((c) => {
+    pctx.fillStyle = `hsla(${regionHue(c.id)} 100% 78% / 0.8)`;
+    pctx.beginPath();
+    pctx.arc(c.x, c.y, 1.4, 0, Math.PI * 2);
+    pctx.fill();
+  });
+  return {
+    layer: layer.layer,
+    points: normPoints,
+    cells: normCells,
+    traj,
+    raster,
+    glow,
+    pointCanvas,
+    explained: layer.explained || [],
+  };
+}
+
+function spawnSparks(x, y, seedX, seedY, color) {
+  for (let i = 0; i < 16; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const speed = 20 + Math.random() * 130;
+    sparks.push({
+      x, y,
+      vx: Math.cos(a) * speed,
+      vy: Math.sin(a) * speed,
+      life: 0.6 + Math.random() * 0.9,
+      maxLife: 1.5,
+      color,
+    });
+  }
+  const dx = seedX - x, dy = seedY - y;
+  for (let i = 0; i < 10; i++) {
+    const u = Math.random();
+    sparks.push({
+      x: lerp(x, seedX, u), y: lerp(y, seedY, u),
+      vx: (Math.random() - 0.5) * 24,
+      vy: (Math.random() - 0.5) * 24,
+      life: 0.5 + Math.random() * 0.6,
+      maxLife: 1.2,
+      color,
+    });
+  }
+}
+
+function drawLayerBackground(layer, alpha, time) {
+  if (!layer) return;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.globalCompositeOperation = "lighter";
+  ctx.drawImage(layer.glow, 0, 0, W, H);
+  ctx.drawImage(layer.raster, 0, 0, W, H);
+  ctx.globalAlpha = alpha * 0.9;
+  ctx.drawImage(layer.pointCanvas, 0, 0);
+  ctx.globalCompositeOperation = "source-over";
+  ctx.restore();
+}
+
+function drawLayerTrajectory(layer, progress, alpha, time) {
+  if (!layer || !layer.traj.length) return;
+  const traj = layer.traj;
+  const pos = clamp(progress, 0, 1) * (traj.length - 1);
+  const idx = Math.min(traj.length - 1, Math.floor(pos));
+  const frac = pos - idx;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.globalCompositeOperation = "lighter";
+  ctx.lineWidth = 1.2;
+  for (let i = 0; i < idx; i++) {
+    const a = traj[i], b = traj[i + 1];
+    const near = 1 - clamp((a.pnn + b.pnn) / 2, 0, 1);
+    ctx.strokeStyle = `hsla(${lerp(0, 145, near)} 95% 62% / 0.42)`;
+    ctx.shadowColor = `hsla(${lerp(0, 145, near)} 100% 65% / 0.6)`;
+    ctx.shadowBlur = 10;
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+  }
+  ctx.shadowBlur = 0;
+  for (let i = 0; i <= idx; i++) {
+    const p = traj[i];
+    const near = 1 - clamp(p.pnn, 0, 1);
+    const hue = lerp(0, 145, near);
+    const isCurrent = i === idx;
+    const radius = isCurrent ? 5.2 + Math.sin(time * 5) * 1.1 : 2.4;
+    ctx.fillStyle = `hsla(${hue} 100% 66% / ${isCurrent ? 0.95 : 0.5})`;
+    ctx.shadowColor = `hsla(${hue} 100% 65% / 0.9)`;
+    ctx.shadowBlur = isCurrent ? 24 : 10;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.shadowBlur = 0;
+  const cur = traj[idx];
+  if (cur) {
+    ctx.strokeStyle = `hsla(${lerp(0, 145, 1 - clamp(cur.pnn, 0, 1))} 100% 74% / 0.5)`;
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 5]);
+    ctx.beginPath();
+    ctx.moveTo(cur.x, cur.y);
+    ctx.lineTo(cur.seedX, cur.seedY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.strokeStyle = "rgba(255,255,255,0.8)";
+    ctx.lineWidth = 1.2;
+    ctx.shadowColor = "rgba(255,255,255,0.9)";
+    ctx.shadowBlur = 16;
+    ctx.beginPath();
+    ctx.arc(cur.seedX, cur.seedY, 3.6, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+    const glyph = (cur.token || "").replace(/\s+/g, " ").slice(0, 8);
+    if (glyph.trim()) {
+      ctx.font = "10px ui-monospace, monospace";
+      ctx.fillStyle = "rgba(231,237,245,0.75)";
+      ctx.shadowColor = "rgba(110,231,183,0.7)";
+      ctx.shadowBlur = 8;
+      ctx.fillText(glyph, cur.x + 9, cur.y - 9);
+      ctx.shadowBlur = 0;
+    }
+    const midX = lerp(cur.x, cur.seedX, 0.5);
+    const midY = lerp(cur.y, cur.seedY, 0.5);
+    ctx.font = "9px ui-monospace, monospace";
+    ctx.fillStyle = "rgba(255,255,255,0.45)";
+    ctx.fillText(cur.dnn.toFixed(3), midX + 4, midY - 4);
+  }
+  ctx.restore();
+}
+
+function update(dt, time) {
+  if (playing) {
+    if (holdUntil > 0) {
+      if (time >= holdUntil) {
+        holdUntil = 0;
+        currentLayer = targetLayer;
+        targetLayer = (targetLayer + 1) % layers.length;
+        t = 0;
+        lastTokenIndex = -1;
+      }
+    } else {
+      const step = Number.isFinite(dt) ? dt / DURATION : 0;
+      t = clamp(t + step, 0, 1);
+      if (t >= 1) {
+        t = 1;
+        holdUntil = time + HOLD / 1000;
+        const layer = layers[currentLayer];
+        if (layer?.traj?.length) {
+          const cur = layer.traj[layer.traj.length - 1];
+          spawnSparks(cur.x, cur.y, cur.seedX, cur.seedY, `hsl(${lerp(0, 145, 1 - clamp(cur.pnn, 0, 1))} 100% 66%)`);
+        }
+      }
+    }
+    if (targetLayer !== currentLayer) {
+      fade = Math.min(1, fade + dt / 0.8);
+      if (fade >= 1) {
+        currentLayer = targetLayer;
+        fade = 1;
+      }
+    }
+    const layer = layers[currentLayer];
+    if (layer?.traj?.length && holdUntil === 0) {
+      const idx = Math.min(layer.traj.length - 1, Math.floor(t * (layer.traj.length - 1)));
+      if (Number.isFinite(idx) && idx >= 0 && idx < layer.traj.length && idx !== lastTokenIndex) {
+        lastTokenIndex = idx;
+        tokenPulse = 1;
+        const cur = layer.traj[idx];
+        if (cur) {
+          spawnSparks(cur.x, cur.y, cur.seedX, cur.seedY, `hsl(${lerp(0, 145, 1 - clamp(cur.pnn, 0, 1))} 100% 66%)`);
+        }
+      }
+    }
+  }
+  tokenPulse = Math.max(0, tokenPulse - dt * 2.4);
+  sparks = sparks.filter((s) => {
+    s.life -= dt;
+    s.x += s.vx * dt;
+    s.y += s.vy * dt;
+    s.vx *= 0.985;
+    s.vy *= 0.985;
+    return s.life > 0;
+  });
+  bar.style.width = `${(t * 100).toFixed(2)}%`;
+}
+
+function drawSparks() {
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+  sparks.forEach((s) => {
+    const a = clamp(s.life / s.maxLife, 0, 1);
+    ctx.fillStyle = s.color.replace("66%", "70%").replace(")", ` / ${a})`);
+    ctx.globalAlpha = a;
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, 1.2 + a * 1.8, 0, Math.PI * 2);
+    ctx.fill();
+  });
+  ctx.restore();
+}
+
+function render(time) {
+  requestAnimationFrame(render);
+  try {
+    const dt = Math.min(0.05, (time - lastTime) / 1000 || 0);
+    lastTime = time;
+    update(dt, time);
+    ctx.clearRect(0, 0, W, H);
+    const a = layers[currentLayer];
+    const b = layers[targetLayer];
+    if (a && b && currentLayer !== targetLayer) {
+      drawLayerBackground(a, 1 - fade, time);
+      drawLayerBackground(b, fade, time);
+      drawLayerTrajectory(a, t, 1 - fade, time);
+      drawLayerTrajectory(b, t, fade, time);
+    } else {
+      drawLayerBackground(a, 1, time);
+      drawLayerTrajectory(a, t, 1, time);
+    }
+    drawSparks();
+  } catch (err) {
+    window.__errors.push(String(err));
+  }
+}
+
+playBtn.addEventListener("click", () => {
+  playing = !playing;
+  playBtn.classList.toggle("playing", playing);
+  if (playing) {
+    lastTime = performance.now();
+    holdUntil = 0;
+    if (t >= 1) t = 0;
+  }
+});
+
+window.addEventListener("resize", () => {
+  clearTimeout(window.__resizeTimer);
+  window.__resizeTimer = setTimeout(resize, 160);
+});
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) lastTime = performance.now();
+});
+
+window.__state = () => ({
+  t, playing, lastTime, currentLayer, targetLayer, fade, holdUntil,
+  trajLen: layers[currentLayer]?.traj?.length,
+  sparks: sparks.length,
+});
+resize();
+playBtn.classList.add("playing");
+requestAnimationFrame(render);
+setInterval(() => {
+  if (performance.now() - lastTime > 250) {
+    render(performance.now());
+  }
+}, 100);
+</script>
+</body>
+</html>

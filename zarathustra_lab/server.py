@@ -167,6 +167,26 @@ class AppHandler(BaseHTTPRequestHandler):
             if path == "/api/checkpoints":
                 self._send_json({"checkpoints": self.runtime.list_checkpoints()})
                 return
+            if path == "/api/voronoi/layers":
+                k_raw = self._qstr(q, "k")
+                k = int(k_raw) if k_raw not in {None, ""} else None
+                self._send_json(self.runtime.voronoi_layers(k=k))
+                return
+            if path == "/api/voronoi/layer":
+                layer = self._qint(q, "layer", 0)
+                k_raw = self._qstr(q, "k")
+                k = int(k_raw) if k_raw not in {None, ""} else None
+                sample = self._qint(q, "sample", 6000)
+                pca_dims = self._qint(q, "pca_dims", 3)
+                self._send_json(
+                    self.runtime.voronoi_layer_payload(
+                        layer, k=k, sample=sample, pca_dims=pca_dims
+                    )
+                )
+                return
+            if path == "/api/model/summary":
+                self._send_json(self.runtime.model_summary())
+                return
             if path == "/api/artifacts":
                 self._send_json(self.runtime.status().get("artifacts", {}))
                 return
@@ -214,6 +234,9 @@ class AppHandler(BaseHTTPRequestHandler):
                     self._send_json({"ok": True, "mode": mode, "status": self.runtime.status()})
                     return
                 self._send_json({"ok": True, "started": started, "status": self.runtime.status()})
+                return
+            if path == "/api/model/summary":
+                self._send_json(self.runtime.model_summary(body.get("patch")))
                 return
             if path == "/api/live/build":
                 result = self.runtime.trigger_live_build(full=bool(body.get("full", False)))

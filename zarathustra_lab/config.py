@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Type, TypeVar, get_type_hints
 
 
-CONFIG_REVISION = 2
+CONFIG_REVISION = 4
 
 GUTENBERG_URLS = [
     "https://gutenberg.pglaf.org/7/2/0/7205/7205-0.txt",
@@ -116,6 +116,20 @@ class ClusterConfig:
 
 
 @dataclass
+class VoronoiConfig:
+    enabled: bool = True
+    k_per_layer: int = 64
+    k_overrides: Dict[str, int] = field(default_factory=dict)
+    kmeans_sample: int = 12000
+    kmeans_iterations: int = 20
+    exact_calibration_samples: int = 160
+    exact_knn_k: int = 10
+    build_full: bool = True
+    build_live: bool = True
+    viz_sample: int = 6000
+
+
+@dataclass
 class LiveConfig:
     enabled: bool = True
     sample_tokens: int = 3000
@@ -158,6 +172,7 @@ class Config:
     clustering: ClusterConfig = field(default_factory=ClusterConfig)
     metrics: MetricConfig = field(default_factory=MetricConfig)
     live: LiveConfig = field(default_factory=LiveConfig)
+    voronoi: VoronoiConfig = field(default_factory=VoronoiConfig)
     server: ServerConfig = field(default_factory=ServerConfig)
 
     # ------------------------------------------------------------------ io
@@ -248,7 +263,7 @@ class Config:
     def validate(self) -> "Config":
         self._coerce_numeric()
         d, t, m, tr = self.data, self.tokenizer, self.model, self.train
-        a, c, me, lv = self.activations, self.clustering, self.metrics, self.live
+        a, c, me, lv, vo = self.activations, self.clustering, self.metrics, self.live, self.voronoi
 
         if not (0.0 <= d.val_fraction < 1.0):
             raise ValueError("data.val_fraction muss in [0, 1) liegen.")
@@ -352,6 +367,20 @@ class Config:
         if lv.keep_builds < 1:
             raise ValueError("live.keep_builds muss >= 1 sein.")
 
+        if vo.k_per_layer < 2:
+            raise ValueError("voronoi.k_per_layer muss >= 2 sein.")
+        if vo.kmeans_sample < vo.k_per_layer:
+            raise ValueError("voronoi.kmeans_sample muss >= k_per_layer sein.")
+        if vo.kmeans_iterations < 1:
+            raise ValueError("voronoi.kmeans_iterations muss >= 1 sein.")
+        if vo.exact_calibration_samples < 8:
+            raise ValueError("voronoi.exact_calibration_samples muss >= 8 sein.")
+        if vo.exact_knn_k < 1:
+            raise ValueError("voronoi.exact_knn_k muss >= 1 sein.")
+        for key, value in vo.k_overrides.items():
+            if int(value) < 2:
+                raise ValueError(f"voronoi.k_overrides[{key}] muss >= 2 sein.")
+
         if not (0 < self.server.port < 65536):
             raise ValueError("server.port muss in (0, 65536) liegen.")
 
@@ -385,6 +414,11 @@ class Config:
         self.clustering.kmeans_iterations = min(self.clustering.kmeans_iterations, 8)
         self.live.sample_tokens = min(self.live.sample_tokens, 800)
         self.live.keep_builds = min(self.live.keep_builds, 1)
+        self.voronoi.k_per_layer = min(self.voronoi.k_per_layer, 16)
+        self.voronoi.kmeans_sample = min(self.voronoi.kmeans_sample, 1500)
+        self.voronoi.kmeans_iterations = min(self.voronoi.kmeans_iterations, 8)
+        self.voronoi.exact_calibration_samples = min(self.voronoi.exact_calibration_samples, 24)
+        self.voronoi.viz_sample = min(self.voronoi.viz_sample, 1000)
         return self.validate()
 
     # --------------------------------------------------------------- hashes

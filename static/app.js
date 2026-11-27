@@ -8,6 +8,9 @@ const S = {
   draftConfig: null,
   hpErrors: [],
   checkpoints: [],
+  modelSummary: null,
+  modelSummaryTimer: null,
+  modelSummaryLoading: false,
   liveLoadedBuild: null,
   liveReady: false,
   lastModelStep: null,
@@ -41,6 +44,20 @@ const S = {
   playing: false,
   playTimer: null,
   lastTab: "pipeline",
+  voronoiLayers: [],
+  voronoiLayerData: null,
+  voronoiSelectedLayer: null,
+  voronoiK: 64,
+  voronoiSample: 6000,
+  voronoiColor: "coarse",
+  voronoiShowCells: true,
+  voronoiReq: 0,
+  voronoiLoading: false,
+  voronoiSource: null,
+  voronoiKInitialized: false,
+  clusterApplyTimer: null,
+  rawTimer: null,
+  voroKTimer: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -53,6 +70,7 @@ const STAGE_LABELS = {
   stats: "Statistik / PCA / kNN",
   clusters: "Cluster",
   metrics: "Metriken",
+  voronoi: "Voronoi",
   ready: "Bereit",
 };
 
@@ -78,6 +96,13 @@ function texNum(v, digits = 3) {
 function fmtPct(v, digits = 1) {
   if (v === null || v === undefined || Number.isNaN(v)) return "–";
   return `${(100 * v).toFixed(digits)}%`;
+}
+
+function fmtProb(v) {
+  if (v === null || v === undefined || Number.isNaN(v)) return "–";
+  if (v === 0) return "0";
+  if (Math.abs(v) < 0.001) return Number(v).toExponential(2);
+  return fmtNum(v, 4);
 }
 
 function fmtDuration(seconds) {
@@ -193,10 +218,18 @@ function initTabs() {
       $$(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tab}`));
       renderMath($(`tab-${tab}`));
       if (tab === "space" && S.points) renderSpaceCharts();
-      if (tab === "generator" && S.generation) renderGenerationCharts();
+      if (tab === "voronoi") {
+        if (S.voronoiLayerData) renderVoronoi();
+        else loadVoronoiLayers();
+      }
+      if (tab === "generator" && S.generation) {
+        renderGenerationCharts();
+        renderGenVoronoi();
+      }
       if (tab === "training") {
         if (S.training) renderTraining();
         else if (S.status) renderTrainingLive(S.status);
+        loadModelSummary(S.configDirty);
       }
       if (tab === "pipeline" && S.status) renderLiveTraining(S.status);
       if (tab === "data" && S.dataset) renderDataset();
@@ -213,6 +246,7 @@ function initControls() {
   $("btnLiveSample").addEventListener("click", () => triggerLiveBuild(false));
   $("btnLiveFull").addEventListener("click", () => triggerLiveBuild(true));
   $("btnSaveCheckpoint").addEventListener("click", saveCheckpoint);
+  $("btnModelSummary").addEventListener("click", () => loadModelSummary(S.configDirty));
   $("btnValidateConfig").addEventListener("click", validateConfigForm);
   $("btnApplyConfig").addEventListener("click", saveConfigForm);
   $("btnSaveConfig").addEventListener("click", () => saveConfig("clusters"));
@@ -234,8 +268,12 @@ function initControls() {
     else if (mode === "pq") $("nBinsInput").value = cl.pq_codebook_size || 16;
     else $("nBinsInput").value = cl.n_bins || 4;
     updateSelectionFromControls();
+    scheduleClusterApply();
   });
-  $("nBinsInput").addEventListener("change", updateSelectionFromControls);
+  $("nBinsInput").addEventListener("input", () => {
+    updateSelectionFromControls();
+    scheduleClusterApply();
+  });
   $("sampleSize").addEventListener("change", () => {
     updateSelectionFromControls();
     loadSpace();
@@ -259,6 +297,35 @@ function initControls() {
   $("btnApplyClusters").addEventListener("click", applyClusterControls);
   $("btnReloadSpace").addEventListener("click", loadSpace);
   $("btnRawPoints").addEventListener("click", loadRawPoints);
+  ["rawDimX", "rawDimY"].forEach((id) => {
+    $(id).addEventListener("input", () => {
+      clearTimeout(S.rawTimer);
+      S.rawTimer = setTimeout(loadRawPoints, 250);
+    });
+  });
+  $("voroLayerSelect").addEventListener("change", () => {
+    S.voronoiSelectedLayer = Number($("voroLayerSelect").value);
+    loadVoronoiLayer();
+  });
+  $("voroKInput").addEventListener("input", () => {
+    clearTimeout(S.voroKTimer);
+    S.voroKTimer = setTimeout(() => {
+      S.voronoiK = Number($("voroKInput").value) || 64;
+      loadVoronoiLayers();
+    }, 500);
+  });
+  $("voroSampleSelect").addEventListener("change", () => {
+    S.voronoiSample = Number($("voroSampleSelect").value) || 6000;
+    loadVoronoiLayer();
+  });
+  $("voroColorSelect").addEventListener("change", () => {
+    S.voronoiColor = $("voroColorSelect").value;
+    renderVoronoiCharts();
+  });
+  $("voroShowCells").addEventListener("change", () => {
+    S.voronoiShowCells = $("voroShowCells").checked;
+    renderVoronoiCharts();
+  });
   $("btnRawTop").addEventListener("click", () => {
     const std = S.space?.dim_stats?.std;
     if (!std) return;
@@ -417,6 +484,20 @@ const HP_SCHEMA = [
     ],
   },
   {
+    section: "Voronoi (Residual)",
+    fields: [
+      { path: "voronoi.enabled", label: "Voronoi aktiv", type: "bool" },
+      { path: "voronoi.k_per_layer", label: "k Regionen pro Layer", type: "int", min: 2, help: "grobe k-Means-Voronoi; exakte Punkt-Voronoi nutzt alle Punkte" },
+      { path: "voronoi.kmeans_sample", label: "k-Means Stichprobe", type: "int", min: 64 },
+      { path: "voronoi.kmeans_iterations", label: "k-Means Iterationen", type: "int", min: 1 },
+      { path: "voronoi.exact_calibration_samples", label: "NN-Kalibrierung", type: "int", min: 8 },
+      { path: "voronoi.exact_knn_k", label: "Seed-kNN k", type: "int", min: 1 },
+      { path: "voronoi.build_full", label: "Auf allen Daten bauen", type: "bool" },
+      { path: "voronoi.build_live", label: "Live bauen", type: "bool" },
+      { path: "voronoi.viz_sample", label: "Viz-Stichprobe", type: "int", min: 100 },
+    ],
+  },
+  {
     section: "Live-Feature-Space",
     fields: [
       { path: "live.enabled", label: "Live aktiv", type: "bool" },
@@ -520,6 +601,7 @@ function renderHPForm() {
         updateJSONEditorFromDraft();
         S.hpErrors = validateDraft();
         showHPErrors(S.hpErrors);
+        scheduleModelSummary();
         if (f.path === "model.d_model") renderHPForm();
       };
       input.addEventListener("change", apply);
@@ -550,6 +632,7 @@ function renderHPForm() {
           updateJSONEditorFromDraft();
           S.hpErrors = validateDraft();
           showHPErrors(S.hpErrors);
+          scheduleModelSummary();
         });
         lab.appendChild(cb);
         lab.appendChild(document.createTextNode(" " + space));
@@ -593,6 +676,8 @@ function validateDraft() {
   const wsum = Object.values(w).reduce((a, b) => a + Number(b || 0), 0);
   req(wsum > 0, "metrics.weights.coverage", "Mindestens ein Metrik-Gewicht muss > 0 sein.");
   Object.entries(w).forEach(([k, v]) => req(Number(v) >= 0, "metrics.weights." + k, "Gewichte müssen >= 0 sein."));
+  req(num("voronoi.k_per_layer") >= 2, "voronoi.k_per_layer", "k Regionen muss >= 2 sein.");
+  req(num("voronoi.kmeans_sample") >= num("voronoi.k_per_layer"), "voronoi.kmeans_sample", "k-Means-Stichprobe muss >= k sein.");
   req(num("live.sample_tokens") >= 64, "live.sample_tokens", "Live-Stichprobe muss >= 64 sein.");
   req(num("live.auto_every_checkpoint") >= 1, "live.auto_every_checkpoint", "Auto-Intervall muss >= 1 sein.");
   return errors;
@@ -672,6 +757,7 @@ async function applyDraftAndStart(action) {
     S.configDirty = false;
     S.config = res.status?.config || cfg;
     resetReadyViews();
+    loadModelSummary(false);
     toast(`${labels[action] || action} gestartet.`);
     pollStatus();
   } catch (err) {
@@ -694,6 +780,7 @@ async function validateConfigForm() {
       body: JSON.stringify({ patch: cfg }),
     });
     setDraftFromConfig(res.config, true);
+    loadModelSummary(false);
     toast("Config ist gültig.");
   } catch (err) {
     showHPErrors([{ path: "", message: String(err.message || err) }]);
@@ -716,6 +803,7 @@ async function saveConfigForm() {
     S.config = res.status?.config || cfg;
     S.configDirty = false;
     setDraftFromConfig(S.config, true);
+    loadModelSummary(false);
     toast("Config gespeichert. Training startet erst auf Knopfdruck.");
     pollStatus();
   } catch (err) {
@@ -898,6 +986,13 @@ async function pollStatus() {
       loadCheckpoints();
     }
     if (!["idle", "data", "ready"].includes(st.stage) && !S.dataset) loadDatasetOnly();
+    if (
+      st.voronoi?.layers > 0
+      && !S.voronoiLoading
+      && (!S.voronoiLayers.length || S.voronoiSource !== st.voronoi.source)
+    ) {
+      loadVoronoiLayers();
+    }
   } catch (err) {
     $("statusBadge").textContent = "offline";
     $("statusBadge").className = "badge err";
@@ -1072,6 +1167,7 @@ async function loadConfigEditor() {
     setDraftFromConfig(cfg, true);
     loadCheckpoints();
     loadDatasetOnly();
+    loadModelSummary(false);
   } catch (err) {
     $("configEditor").value = "";
   }
@@ -1119,6 +1215,7 @@ async function loadAllReady() {
     S.liveReady = false;
     if (!S.configDirty) setDraftFromConfig(config);
     loadCheckpoints();
+    loadModelSummary(false);
     populateSpaceSelects();
     renderDataset();
     renderTraining();
@@ -1297,6 +1394,583 @@ function renderTrainingLive(st) {
         <td class="num">${e.lr != null ? Number(e.lr).toExponential(2) : "–"}</td>
         <td class="num">${fmtDuration(e.elapsed)}</td>
       </tr>`).join("")}</tbody>`;
+}
+
+
+function fmtBig(n) {
+  n = Number(n) || 0;
+  if (Math.abs(n) >= 1e12) return `${(n / 1e12).toFixed(2)} T`;
+  if (Math.abs(n) >= 1e9) return `${(n / 1e9).toFixed(2)} B`;
+  if (Math.abs(n) >= 1e6) return `${(n / 1e6).toFixed(2)} M`;
+  if (Math.abs(n) >= 1e3) return `${(n / 1e3).toFixed(1)} K`;
+  return String(Math.round(n));
+}
+
+async function loadModelSummary(useDraft = false) {
+  if (S.modelSummaryLoading) return;
+  S.modelSummaryLoading = true;
+  try {
+    let data;
+    if (useDraft && S.draftConfig) {
+      data = await api("/api/model/summary", {
+        method: "POST",
+        body: JSON.stringify({ patch: S.draftConfig }),
+      });
+      if ($("modelSummaryHint")) $("modelSummaryHint").textContent = "für Formular-Entwurf";
+    } else {
+      data = await api("/api/model/summary");
+      if ($("modelSummaryHint")) $("modelSummaryHint").textContent = "für aktuelle Config";
+    }
+    S.modelSummary = data;
+    renderModelSummary(data);
+  } catch (err) {
+    if (err.readiness) renderReadiness(err.readiness);
+    if ($("modelSummaryHint")) {
+      $("modelSummaryHint").textContent = `Summary nicht verfügbar: ${err.message || err}`;
+    }
+  } finally {
+    S.modelSummaryLoading = false;
+  }
+}
+
+function scheduleModelSummary() {
+  clearTimeout(S.modelSummaryTimer);
+  S.modelSummaryTimer = setTimeout(() => loadModelSummary(true), 650);
+}
+
+function renderModelSummary(d) {
+  if (!$("modelSummary")) return;
+  if (!d) {
+    $("modelSummary").innerHTML = `<div class="hint">Noch keine Modell-Summary geladen.</div>`;
+    return;
+  }
+  const c = d.config || {};
+  const kv = [
+    ["Parameter gesamt", Number(d.total_params || 0).toLocaleString("de-DE")],
+    ["Trainierbar", Number(d.trainable_params || 0).toLocaleString("de-DE")],
+    ["Nicht trainierbar", Number(d.non_trainable_params || 0).toLocaleString("de-DE")],
+    ["Modell fp32", fmtBytes(d.param_bytes_fp32 || 0)],
+    ["Modell fp16", fmtBytes(d.param_bytes_fp16 || 0)],
+    ["AdamW-Zustand ca.", fmtBytes(d.adamw_state_bytes_estimate || 0)],
+    ["Layer", c.n_layers],
+    ["Heads", c.n_heads],
+    ["d_model", c.d_model],
+    ["d_ff", c.d_ff],
+    ["Kontext", c.context_length],
+    ["Vokabular", d.vocab_size],
+    ["Dropout", fmtNum(c.dropout, 2)],
+    ["Weight Tying", d.tied_weights ? "ja (lm_head = tok_emb)" : "nein"],
+    ["Aktives Checkpoint", `${d.checkpoint_selection || "?"}${d.model_source ? ` (${d.model_source}, Step ${d.model_step ?? "?"})` : ""}`],
+    ["Embedding-Params", Number(d.embedding_params || 0).toLocaleString("de-DE")],
+    ["Block-Params", Number(d.block_params || 0).toLocaleString("de-DE")],
+    ["Final-Norm-Params", Number(d.final_norm_params || 0).toLocaleString("de-DE")],
+    ["Head-Params", Number(d.head_params || 0).toLocaleString("de-DE")],
+    ["Forward-FLOPs/Token ca.", fmtBig(d.forward_flops_per_token_estimate || 0)],
+    ["KV-Cache/Token fp16", fmtBytes(d.kv_cache_bytes_per_token_fp16 || 0)],
+    ["KV-Cache Kontext fp16", fmtBytes(d.kv_cache_bytes_context_fp16 || 0)],
+  ];
+  $("modelSummary").innerHTML = kv.map(([k, v]) => `<div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(String(v ?? "–"))}</div>`).join("");
+
+  const blockRows = (d.blocks || []).map((b) => `
+    <tr>
+      <td class="num">${b.layer}</td>
+      <td class="num">${Number(b.params).toLocaleString("de-DE")}</td>
+      <td class="num">${Number(b.attn).toLocaleString("de-DE")}</td>
+      <td class="num">${Number(b.mlp).toLocaleString("de-DE")}</td>
+      <td class="num">${Number(b.norm).toLocaleString("de-DE")}</td>
+    </tr>`).join("");
+  $("modelBlockTable").innerHTML = `
+    <thead><tr><th>Layer</th><th>Params</th><th>Attention</th><th>MLP</th><th>Norm</th></tr></thead>
+    <tbody>${blockRows}</tbody>`;
+
+  const moduleRows = (d.modules || []).map((m) => `
+    <tr>
+      <td>${escapeHtml(m.name)}</td>
+      <td class="num">${escapeHtml((m.shape || []).join(" × "))}</td>
+      <td class="num">${Number(m.params).toLocaleString("de-DE")}</td>
+    </tr>`).join("");
+  $("modelModuleTable").innerHTML = `
+    <thead><tr><th>Modul</th><th>Shape</th><th>Params</th></tr></thead>
+    <tbody>${moduleRows}</tbody>`;
+}
+
+
+function scheduleClusterApply() {
+  clearTimeout(S.clusterApplyTimer);
+  S.clusterApplyTimer = setTimeout(() => {
+    if (S.status?.running) {
+      loadSpace();
+    } else {
+      applyClusterControls();
+    }
+  }, 700);
+}
+
+function densityColor(v) {
+  v = clamp(Number(v) || 0, 0, 1);
+  const hue = 210 - 80 * v;
+  return `hsl(${hue} 82% ${42 + 28 * v}%)`;
+}
+
+function hitColor(v) {
+  v = clamp(Number(v) || 0, 0, 1);
+  const hue = 215 - 65 * v;
+  return `hsl(${hue} 85% ${48 + 18 * v}%)`;
+}
+
+async function loadVoronoiLayers() {
+  if (S.voronoiLoading) return;
+  S.voronoiLoading = true;
+  if ($("voroLoading")) $("voroLoading").textContent = "lade Voronoi ...";
+  try {
+    if (!S.voronoiKInitialized && S.config?.voronoi?.k_per_layer) {
+      S.voronoiK = Number(S.config.voronoi.k_per_layer);
+      S.voronoiKInitialized = true;
+    }
+    const res = await api(`/api/voronoi/layers?k=${S.voronoiK}`);
+    S.voronoiLayers = res.layers || [];
+    S.voronoiSource = res.source || null;
+    if (!S.voronoiLayers.length) {
+      if ($("voroWarning")) {
+        const r = res.readiness || {};
+        $("voroWarning").innerHTML = `<strong>${escapeHtml(r.title || "Voronoi noch nicht bereit")}</strong><br>${escapeHtml(r.detail || "")}<br><strong>Was tun:</strong> ${escapeHtml(r.actionable || "")}`;
+        $("voroWarning").classList.remove("hidden");
+      }
+      return;
+    }
+    if ($("voroWarning")) $("voroWarning").classList.add("hidden");
+    const layers = S.voronoiLayers.map((x) => Number(x.layer));
+    if (!layers.includes(Number(S.voronoiSelectedLayer))) {
+      S.voronoiSelectedLayer = layers.includes(1) ? 1 : layers[0];
+    }
+    const sel = $("voroLayerSelect");
+    sel.innerHTML = S.voronoiLayers
+      .map((x) => `<option value="${x.layer}">Residual L${x.layer} · k=${x.k}</option>`)
+      .join("");
+    sel.value = String(S.voronoiSelectedLayer);
+    if ($("voroKInput") && !document.activeElement?.matches?.("#voroKInput")) {
+      $("voroKInput").value = String(S.voronoiK);
+    }
+    if ($("voroSourceBadge")) {
+      $("voroSourceBadge").textContent = `${res.source === "live" ? "Live" : "Volle Daten"} · ${S.voronoiLayers.length} Layer`;
+      $("voroSourceBadge").className = "badge " + (res.source === "live" ? "warn" : "ok");
+    }
+    await loadVoronoiLayer();
+  } catch (err) {
+    if (err.readiness) {
+      if ($("voroWarning")) {
+        const r = err.readiness;
+        $("voroWarning").innerHTML = `<strong>${escapeHtml(r.title || "Voronoi nicht bereit")}</strong><br>${escapeHtml(r.detail || "")}<br><strong>Was tun:</strong> ${escapeHtml(r.actionable || "")}`;
+        $("voroWarning").classList.remove("hidden");
+      }
+    } else if ($("voroWarning")) {
+      $("voroWarning").textContent = String(err.message || err);
+      $("voroWarning").classList.remove("hidden");
+    }
+  } finally {
+    S.voronoiLoading = false;
+    if ($("voroLoading")) $("voroLoading").textContent = "";
+  }
+}
+
+async function loadVoronoiLayer() {
+  if (!S.voronoiLayers.length) return;
+  const layer = Number($("voroLayerSelect").value || S.voronoiSelectedLayer);
+  const k = Number($("voroKInput").value) || S.voronoiK || 64;
+  const sample = Number($("voroSampleSelect").value) || S.voronoiSample || 6000;
+  S.voronoiSelectedLayer = layer;
+  S.voronoiK = k;
+  S.voronoiSample = sample;
+  const req = ++S.voronoiReq;
+  S.voronoiLoading = true;
+  if ($("voroLoading")) $("voroLoading").textContent = "aktualisiere Regionen ...";
+  try {
+    const data = await api(`/api/voronoi/layer?layer=${layer}&k=${k}&sample=${sample}&pca_dims=2`);
+    if (req !== S.voronoiReq) return;
+    S.voronoiLayerData = data;
+    renderVoronoi();
+    if ($("voroWarning")) $("voroWarning").classList.add("hidden");
+  } catch (err) {
+    if (req !== S.voronoiReq) return;
+    if (err.readiness) {
+      if ($("voroWarning")) {
+        const r = err.readiness;
+        $("voroWarning").innerHTML = `<strong>${escapeHtml(r.title || "Voronoi nicht bereit")}</strong><br>${escapeHtml(r.detail || "")}<br><strong>Was tun:</strong> ${escapeHtml(r.actionable || "")}`;
+        $("voroWarning").classList.remove("hidden");
+      }
+    } else if ($("voroWarning")) {
+      $("voroWarning").textContent = String(err.message || err);
+      $("voroWarning").classList.remove("hidden");
+    }
+  } finally {
+    if (req === S.voronoiReq) {
+      S.voronoiLoading = false;
+      if ($("voroLoading")) $("voroLoading").textContent = "";
+    }
+  }
+}
+
+function renderVoronoi() {
+  if (!S.voronoiLayerData) return;
+  renderVoronoiInfo();
+  renderVoronoiCharts();
+  renderVoronoiClusterTable();
+  renderVoronoiHitMap();
+  renderVoronoiLayerTable();
+  renderVoronoiSeedTable();
+}
+
+function renderVoronoiCharts() {
+  renderVoronoiScatter();
+  renderVoronoiLegend();
+}
+
+function voronoiTrajectory() {
+  if (!S.generation || !S.voronoiLayerData) return [];
+  const layer = S.voronoiLayerData.layer;
+  const key = `residual:L${layer}`;
+  const out = [];
+  S.generation.tokens.forEach((token, i) => {
+    const item = token.voronoi?.[key];
+    if (!item || !item.pca) return;
+    out.push({
+      x: item.pca[0],
+      y: item.pca[1],
+      z: item.pca[2] ?? 0,
+      score: 1 - (item.exact?.nn_percentile ?? 1),
+      p_nn: item.exact?.nn_percentile,
+      d_nn: item.exact?.d_nn,
+      cluster_id: item.coarse?.cluster_id,
+      cell_fraction: item.coarse?.cell_fraction,
+      p_cell: item.coarse?.p_cell,
+      coverage: true,
+      token: token.display ?? token.token,
+      kind: token.kind,
+      step: i,
+      tokenIndex: i,
+      specKey: key,
+      voro: true,
+    });
+  });
+  return out;
+}
+
+function renderVoronoiScatter() {
+  const data = S.voronoiLayerData;
+  if (!data) return;
+  const traj = voronoiTrajectory();
+  const points = data.points || [];
+  const cells = (data.cells || []).map((c) => ({
+    key: c.cluster_id,
+    center: c.center,
+    count: c.count,
+    fraction: c.fraction,
+  }));
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  const add = (x, y) => {
+    if (Number.isFinite(x)) { minX = Math.min(minX, x); maxX = Math.max(maxX, x); }
+    if (Number.isFinite(y)) { minY = Math.min(minY, y); maxY = Math.max(maxY, y); }
+  };
+  points.forEach((p) => add(p.x, p.y));
+  cells.forEach((c) => { add(c.center?.[0], c.center?.[1]); });
+  traj.forEach((p) => add(p.x, p.y));
+  if (!Number.isFinite(minX)) { minX = -1; maxX = 1; minY = -1; maxY = 1; }
+  const densityMax = Math.max(0.0001, ...points.map((p) => Number(p.cell_fraction) || 0));
+  const viz = {
+    cells,
+    low: [minX, minY],
+    high: [maxX, maxY],
+    dims: 2,
+    density: null,
+  };
+  const pca = data.pca_explained || [];
+  drawScatter($("voroScatter"), {
+    background: null,
+    points,
+    viz,
+    bounds: { x: [minX, maxX], y: [minY, maxY] },
+    colorBy: S.voronoiColor,
+    densityMax,
+    showVoronoi: S.voronoiShowCells,
+    showDensity: false,
+    trajectory: traj,
+    xLabel: `PC1${pca[0] != null ? ` (${fmtPct(pca[0])})` : ""}`,
+    yLabel: `PC2${pca[1] != null ? ` (${fmtPct(pca[1])})` : ""}`,
+    onMetricClick: (item) => inspectVoroPoint(item),
+    onTrajectoryClick: (item) => selectGenToken(item.tokenIndex, item.specKey),
+  });
+  $("voroTitle").textContent = `Voronoi · Residual L${data.layer} · k=${data.k}`;
+  $("voroHint").textContent = `${sourcesLabel(data)} · ${Number(data.n_train).toLocaleString("de-DE")} exakte Trainingspunkte · ${data.cells?.length ?? 0} Regionen`;
+}
+
+function sourcesLabel(data) {
+  return data.source === "live" ? "Live" : "Volle Daten";
+}
+
+function renderVoronoiInfo() {
+  const data = S.voronoiLayerData;
+  if (!data) return;
+  const ex = data.exact_calibration || {};
+  $("voroExactInfo").innerHTML = [
+    ["Trainingspunkte", Number(data.n_train).toLocaleString("de-DE")],
+    ["Dimension", data.dim],
+    ["Kalibrierung", `${ex.n ?? 0} Trainingspunkte`],
+    ["NN p10", fmtNum(ex.p10, 4)],
+    ["NN Median", fmtNum(ex.median, 4)],
+    ["NN p90", fmtNum(ex.p90, 4)],
+    ["Quelle", sourcesLabel(data)],
+  ].map(([k, v]) => `<div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(String(v ?? "–"))}</div>`).join("");
+  $("voroCoarseInfo").innerHTML = [
+    ["k Regionen", data.k],
+    ["Belegte Regionen", data.cells?.length ?? 0],
+    ["Größte Region", fmtPct(data.cells?.[0]?.fraction)],
+    ["PCA erklärt", (data.pca_explained || []).map((v) => fmtPct(v)).join(" / ")],
+  ].map(([k, v]) => `<div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(String(v ?? "–"))}</div>`).join("");
+}
+
+function inspectVoroPoint(item) {
+  if (!$("voroPointInfo")) return;
+  $("voroPointInfo").innerHTML = `
+    <div><strong>${escapeHtml(item.token || "")}</strong> <span class="mono">#${item.token_id ?? "?"}</span></div>
+    <div>Grobe Region <strong>${item.cluster_id ?? "–"}</strong> · Zellanteil ${fmtPct(item.cell_fraction)}</div>
+  `;
+}
+
+function renderVoronoiClusterTable() {
+  const data = S.voronoiLayerData;
+  if (!data || !$("voroClusterTable")) return;
+  const key = `residual:L${data.layer}`;
+  const genLayer = S.generation?.voronoi?.layers?.[key];
+  const hitMap = new Map((genLayer?.hit_clusters || []).map((c) => [c.cluster_id, c]));
+  const rows = (data.cells || []).map((c) => {
+    const hit = hitMap.get(c.cluster_id);
+    return `<tr>
+      <td class="num">${c.cluster_id}</td>
+      <td class="num">${Number(c.count).toLocaleString("de-DE")}</td>
+      <td class="num">${fmtPct(c.fraction)}</td>
+      <td class="num">${fmtNum(c.radius_q95, 3)}</td>
+      <td class="num">${fmtNum(c.mean_distance, 3)}</td>
+      <td class="num">${hit ? hit.hit_count : "–"}</td>
+      <td>${hit ? "ja" : "nein"}</td>
+    </tr>`;
+  }).join("");
+  $("voroClusterTable").innerHTML = `
+    <thead><tr><th>Region</th><th>Train count</th><th>Anteil</th><th>Radius q95</th><th>Mean dist</th><th>Gen hits</th><th>Getroffen</th></tr></thead>
+    <tbody>${rows}</tbody>`;
+}
+
+function renderVoronoiHitMap() {
+  const layers = [...S.voronoiLayers].sort((a, b) => Number(a.layer) - Number(b.layer));
+  if (!layers.length) return;
+  const cols = Math.max(...layers.map((l) => Number(l.k) || 0));
+  const rowLabels = layers.map((l) => `L${l.layer}`);
+  const trainCounts = layers.map((l) => {
+    const arr = new Array(cols).fill(0);
+    (l.cells || []).forEach((c) => { if (c.cluster_id < cols) arr[c.cluster_id] = c.count; });
+    return arr;
+  });
+  const hitCounts = layers.map((l) => {
+    const arr = new Array(cols).fill(0);
+    const gen = S.generation?.voronoi?.layers?.[`residual:L${l.layer}`];
+    (gen?.hit_clusters || []).forEach((c) => { if (c.cluster_id < cols) arr[c.cluster_id] = c.hit_count; });
+    return arr;
+  });
+  drawVoroHitMatrix($("voroHitHeatmap"), layers, rowLabels, cols, trainCounts, hitCounts, {
+    onLayerClick: (layer) => {
+      S.voronoiSelectedLayer = Number(layer);
+      $("voroLayerSelect").value = String(layer);
+      loadVoronoiLayer();
+    },
+  });
+  const hit = S.generation?.voronoi?.layers;
+  if (hit) {
+    const totalHit = Object.values(hit).reduce((a, l) => a + l.n_hit, 0);
+    const totalRegions = Object.values(hit).reduce((a, l) => a + l.k, 0);
+    $("voroHitHint").textContent = `Generierung trifft ${totalHit} von ${totalRegions} Regionen über alle Layer. Grau = unbelegt, Blau = Training, Grün = getroffen.`;
+  } else {
+    $("voroHitHint").textContent = "Noch keine Generierung — Blau zeigt die Trainingsbelegung pro Region.";
+  }
+}
+
+function drawVoroHitMatrix(canvas, layers, rowLabels, cols, trainCounts, hitCounts, opts = {}) {
+  const { ctx, w, h } = setupCanvas(canvas);
+  if (w < 20 || h < 20) return;
+  ctx.clearRect(0, 0, w, h);
+  const left = 46, top = 22, right = 8, bottom = 8;
+  const rows = rowLabels.length;
+  const cw = (w - left - right) / cols;
+  const ch = (h - top - bottom) / rows;
+  const maxTrain = Math.max(1, ...trainCounts.flat());
+  const maxHit = Math.max(1, ...hitCounts.flat());
+  for (let i = 0; i < rows; i++) {
+    for (let j = 0; j < cols; j++) {
+      const train = trainCounts[i][j];
+      const hit = hitCounts[i][j];
+      const x = left + j * cw;
+      const y = top + i * ch;
+      if (hit > 0) {
+        ctx.fillStyle = hitColor(hit / maxHit);
+      } else if (train > 0) {
+        ctx.fillStyle = `rgba(96,165,250,${0.08 + 0.32 * (train / maxTrain)})`;
+      } else {
+        ctx.fillStyle = "rgba(255,255,255,0.025)";
+      }
+      ctx.fillRect(x + 0.5, y + 0.5, Math.max(0.8, cw - 1), Math.max(0.8, ch - 1));
+    }
+  }
+  ctx.font = "9px ui-monospace, monospace";
+  ctx.fillStyle = "#92a2b5";
+  ctx.textAlign = "right";
+  rowLabels.forEach((label, i) => {
+    ctx.fillText(label, left - 6, top + ch * (i + 0.65));
+  });
+  ctx.textAlign = "center";
+  const step = Math.max(1, Math.floor(cols / 16));
+  for (let j = 0; j < cols; j += step) {
+    ctx.fillText(String(j), left + cw * (j + 0.5), top - 8);
+  }
+  canvas._voroHit = { layers, rowLabels, cols, cw, ch, left, top, trainCounts, hitCounts };
+  canvas.onmousemove = (ev) => {
+    const hm = canvas._voroHit;
+    if (!hm) return;
+    const r = canvas.getBoundingClientRect();
+    const mx = ev.clientX - r.left;
+    const my = ev.clientY - r.top;
+    const j = Math.floor((mx - hm.left) / hm.cw);
+    const i = Math.floor((my - hm.top) / hm.ch);
+    if (i < 0 || j < 0 || i >= hm.rowLabels.length || j >= hm.cols) {
+      $("tooltip").classList.add("hidden");
+      return;
+    }
+    const tip = $("tooltip");
+    tip.innerHTML = `<div><strong>Layer L${hm.layers[i].layer}</strong> · Region ${j}</div>
+      <div class="mono">Training: ${Number(hm.trainCounts[i][j]).toLocaleString("de-DE")}</div>
+      <div class="mono">Generierung: ${hm.hitCounts[i][j]} Treffer</div>`;
+    tip.style.left = `${ev.clientX + 14}px`;
+    tip.style.top = `${ev.clientY + 14}px`;
+    tip.classList.remove("hidden");
+    canvas.style.cursor = "pointer";
+  };
+  canvas.onmouseleave = () => { $("tooltip").classList.add("hidden"); canvas.style.cursor = "default"; };
+  canvas.onclick = (ev) => {
+    const hm = canvas._voroHit;
+    if (!hm || !opts.onLayerClick) return;
+    const r = canvas.getBoundingClientRect();
+    const mx = ev.clientX - r.left;
+    const my = ev.clientY - r.top;
+    const i = Math.floor((my - hm.top) / hm.ch);
+    if (i < 0 || i >= hm.rowLabels.length) return;
+    opts.onLayerClick(hm.layers[i].layer);
+  };
+}
+
+function renderVoronoiLayerTable() {
+  if (!$("voroLayerTable")) return;
+  const layers = [...S.voronoiLayers].sort((a, b) => Number(a.layer) - Number(b.layer));
+  const rows = layers.map((l) => {
+    const gen = S.generation?.voronoi?.layers?.[`residual:L${l.layer}`];
+    return `<tr>
+      <td class="num">L${l.layer}</td>
+      <td class="num">${l.k}</td>
+      <td class="num">${Number(l.n_train).toLocaleString("de-DE")}</td>
+      <td class="num">${(l.cells || []).length}</td>
+      <td class="num">${gen ? gen.n_hit : "–"}</td>
+      <td class="num">${gen ? gen.n_unhit : "–"}</td>
+      <td class="num">${gen ? fmtPct(gen.hit_fraction) : "–"}</td>
+      <td class="num">${gen ? fmtPct(gen.nn_percentile_mean) : "–"}</td>
+      <td class="num">${gen ? fmtNum(gen.coarse_p_cell_mean, 3) : "–"}</td>
+      <td class="num">${gen ? fmtPct(gen.cell_fraction_mean) : "–"}</td>
+    </tr>`;
+  }).join("");
+  $("voroLayerTable").innerHTML = `
+    <thead><tr><th>Layer</th><th>k</th><th>Train</th><th>Belegt</th><th>Gen hits</th><th>Unhit</th><th>Hit-Rate</th><th>NN-Perzentil</th><th>Coarse p_cell</th><th>Zellanteil</th></tr></thead>
+    <tbody>${rows}</tbody>`;
+}
+
+function renderVoronoiSeedTable() {
+  if (!$("voroSeedTable")) return;
+  const data = S.voronoiLayerData;
+  if (!data) return;
+  const key = `residual:L${data.layer}`;
+  const gen = S.generation?.voronoi?.layers?.[key];
+  const seeds = gen?.seed_hits || [];
+  if (!seeds.length) {
+    $("voroSeedTable").innerHTML = `<tbody><tr><td class="hint">Noch keine Generierung für diesen Layer.</td></tr></tbody>`;
+    $("voroSeedHint").textContent = "";
+    return;
+  }
+  $("voroSeedHint").textContent = `${gen.n_unique_seeds} verschiedene exakte Seeds getroffen`;
+  $("voroSeedTable").innerHTML = `
+    <thead><tr><th>Seed-Token</th><th>Treffer</th><th>Mean d_nn</th><th>Seed-kNN</th></tr></thead>
+    <tbody>${seeds.map((s) => `<tr>
+      <td>${escapeHtml(s.seed_token ?? "")}</td>
+      <td class="num">${s.hit_count}</td>
+      <td class="num">${fmtNum(s.mean_d_nn, 4)}</td>
+      <td class="num">${fmtNum(s.seed_knn_distance, 4)}</td>
+    </tr>`).join("")}</tbody>`;
+}
+
+function renderVoronoiLegend() {
+  if (!$("voroLegend")) return;
+  const items = [
+    ["Grobe Region", "linear-gradient(90deg,#6ee7b7,#60a5fa,#c084fc)"],
+    ["Zellanteil", "linear-gradient(90deg,#1d4ed8,#22c55e)"],
+    ["Generierung nah", scoreColor(0.9)],
+    ["Generierung fern", scoreColor(0.1)],
+    ["Unbelegt", "rgba(255,255,255,0.08)"],
+  ];
+  $("voroLegend").innerHTML = items.map(([label, color]) => `
+    <span class="item"><span class="swatch" style="background:${color}"></span>${escapeHtml(label)}</span>
+  `).join("");
+}
+
+function renderGenVoronoi() {
+  const g = S.generation;
+  if (!$("genVoroHeatmap") || !$("genVoroLayerTable")) return;
+  if (!g?.voronoi?.layers || !Object.keys(g.voronoi.layers).length) {
+    const c = $("genVoroHeatmap");
+    const ctx = c.getContext("2d");
+    ctx.clearRect(0, 0, c.width, c.height);
+    ctx.fillStyle = "#92a2b5";
+    ctx.font = "13px ui-sans-serif, system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("Keine Voronoi-Daten für diese Generierung.", c.width / 2, c.height / 2);
+    $("genVoroLayerTable").innerHTML = "";
+    $("genVoroHint").textContent = "";
+    return;
+  }
+  const keys = Object.keys(g.voronoi.layers).sort((a, b) => Number(a.split("L")[1]) - Number(b.split("L")[1]));
+  const layers = keys.map((key) => ({ key, layer: Number(key.split("L")[1]), ...g.voronoi.layers[key] }));
+  const cols = Math.max(...layers.map((l) => Number(l.k) || 0));
+  const rowLabels = layers.map((l) => `L${l.layer}`);
+  const trainCounts = layers.map((l) => {
+    const arr = new Array(cols).fill(0);
+    const meta = S.voronoiLayers.find((x) => Number(x.layer) === l.layer);
+    (meta?.cells || []).forEach((c) => { if (c.cluster_id < cols) arr[c.cluster_id] = c.count; });
+    return arr;
+  });
+  const hitCounts = layers.map((l) => {
+    const arr = new Array(cols).fill(0);
+    (l.hit_clusters || []).forEach((c) => { if (c.cluster_id < cols) arr[c.cluster_id] = c.hit_count; });
+    return arr;
+  });
+  drawVoroHitMatrix($("genVoroHeatmap"), layers, rowLabels, cols, trainCounts, hitCounts, {});
+  const totalHit = layers.reduce((a, l) => a + l.n_hit, 0);
+  const totalRegions = layers.reduce((a, l) => a + l.k, 0);
+  $("genVoroHint").textContent = `${totalHit}/${totalRegions} Regionen getroffen · Quelle ${g.voronoi.source === "live" ? "Live" : "Volle Daten"}`;
+  $("genVoroLayerTable").innerHTML = `
+    <thead><tr><th>Layer</th><th>k</th><th>Getroffen</th><th>Unbesucht</th><th>Hit-Rate</th><th>NN-Perzentil</th><th>Coarse p_cell</th><th>Zellanteil</th><th>Seeds</th></tr></thead>
+    <tbody>${layers.map((l) => `<tr>
+      <td class="num">L${l.layer}</td>
+      <td class="num">${l.k}</td>
+      <td class="num">${l.n_hit}</td>
+      <td class="num">${l.n_unhit}</td>
+      <td class="num">${fmtPct(l.hit_fraction)}</td>
+      <td class="num">${fmtPct(l.nn_percentile_mean)}</td>
+      <td class="num">${fmtNum(l.coarse_p_cell_mean, 3)}</td>
+      <td class="num">${fmtPct(l.cell_fraction_mean)}</td>
+      <td class="num">${l.n_unique_seeds}</td>
+    </tr>`).join("")}</tbody>`;
 }
 
 function renderDataset() {
@@ -1729,6 +2403,8 @@ function drawScatter3D(canvas, opts) {
     if (colorBy === "split") color = item.split === 1 ? "#fbbf24" : "#60a5fa";
     else if (colorBy === "coverage") color = item.coverage ? "#34d399" : "#fb7185";
     else if (colorBy === "cluster") color = catColor(item.cluster_id ?? 0);
+    else if (colorBy === "coarse") color = catColor(item.cluster_id ?? 0);
+    else if (colorBy === "density") color = densityColor((item.cell_fraction ?? 0) / (opts.densityMax || 1));
     else if (colorBy === "p_global") color = globalColor(item.p_global ?? 0);
     drawList.push({ ...p, color, size: 3.2, item, kind: "metric", interactive: true });
   });
@@ -1911,6 +2587,8 @@ function drawScatter(canvas, opts) {
     if (colorBy === "split") color = p.split === 1 ? "#fbbf24" : "#60a5fa";
     else if (colorBy === "coverage") color = p.coverage ? "#34d399" : "#fb7185";
     else if (colorBy === "cluster") color = catColor(p.cluster_id ?? 0);
+    else if (colorBy === "coarse") color = catColor(p.cluster_id ?? 0);
+    else if (colorBy === "density") color = densityColor((p.cell_fraction ?? 0) / (opts.densityMax || 1));
     else if (colorBy === "p_global") color = globalColor(p.p_global ?? 0);
     else if (colorBy === "score") color = scoreColor(p.score ?? 0);
     const x = mapX(p.x), y = mapY(p.y);
@@ -1999,7 +2677,14 @@ function attachScatterInteractions(canvas, opts) {
     canvas.style.cursor = "pointer";
     const item = best.item;
     let html = "";
-    if (best.kind === "trajectory") {
+    if (item.voro) {
+      html = `
+        <div><strong>${escapeHtml(item.token || "")}</strong> <span class="muted">#${item.token_id ?? "?"}</span></div>
+        <div class="mono">Region ${item.cluster_id ?? "–"} · Zellanteil ${fmtPct(item.cell_fraction)}</div>
+        ${item.p_nn != null ? `<div class="mono">d_nn ${fmtNum(item.d_nn)} · p_nn ${fmtPct(item.p_nn)}</div>` : ""}
+        ${item.tokenIndex != null ? `<div class="mono">${item.kind} · step ${item.step}</div>` : ""}
+      `;
+    } else if (best.kind === "trajectory") {
       html = `
         <div><strong>${escapeHtml(item.token || "")}</strong> <span class="muted">(${item.kind})</span></div>
         <div class="mono">step ${item.step} · score ${fmtNum(item.score)}</div>
@@ -2040,7 +2725,7 @@ function attachScatterInteractions(canvas, opts) {
     }
     if (!best) return;
     if (best.kind === "trajectory" && opts.onTrajectoryClick) opts.onTrajectoryClick(best.item);
-    else if (best.kind === "metric" && opts.onMetricClick && best.item.idx != null) opts.onMetricClick(best.item);
+    else if (best.kind === "metric" && opts.onMetricClick && (best.item.idx != null || best.item.voro)) opts.onMetricClick(best.item);
   };
 }
 
@@ -2500,13 +3185,17 @@ function renderGenAllLayers() {
   }
   const t = S.generation.tokens[S.selectedGen.i];
   const specs = t?.specs || {};
-  const keys = Object.keys(specs);
+  const voroKeys = Object.keys(t?.voronoi || {});
+  const keys = Array.from(new Set([...Object.keys(specs), ...voroKeys])).sort();
   if (!keys.length) {
-    table.innerHTML = `<tbody><tr><td class="hint">Für dieses Token liegen noch keine Feature-Space-Scores vor.</td></tr></tbody>`;
+    table.innerHTML = `<tbody><tr><td class="hint">Für dieses Token liegen noch keine Feature-Space- oder Voronoi-Scores vor.</td></tr></tbody>`;
     return;
   }
   const rows = keys.map((k) => {
     const s = specs[k] || {};
+    const v = t.voronoi?.[k] || {};
+    const exact = v.exact || {};
+    const coarse = v.coarse || {};
     return `<tr>
       <td>${escapeHtml(k)}</td>
       <td class="num">${s.cluster_id ?? "–"}</td>
@@ -2519,12 +3208,19 @@ function renderGenAllLayers() {
       <td class="num">${fmtNum(s.p_knn)}</td>
       <td class="num">${fmtNum(s.range_fraction)}</td>
       <td class="num">${fmtNum(s.score)}</td>
+      <td class="num">${coarse.cluster_id ?? "–"}</td>
+      <td class="num">${fmtNum(exact.d_nn, 4)}</td>
+      <td class="num">${exact.nn_percentile == null ? "–" : fmtPct(exact.nn_percentile)}</td>
+      <td class="num">${fmtPct(coarse.cell_fraction)}</td>
+      <td class="num">${fmtNum(coarse.p_cell, 3)}</td>
+      <td>${escapeHtml(exact.seed_token ?? "–")}</td>
     </tr>`;
   }).join("");
   table.innerHTML = `
     <thead><tr>
       <th>Layer/Space</th><th>Cluster</th><th>n_cell</th><th>Anteil</th><th>Coverage</th>
       <th>Dist</th><th>p_cell</th><th>p_global</th><th>p_knn</th><th>Range</th><th>Score</th>
+      <th>Voro-Region</th><th>d_nn</th><th>p_nn</th><th>Zellanteil</th><th>Voro p_cell</th><th>Seed</th>
     </tr></thead>
     <tbody>${rows}</tbody>`;
 }
@@ -2555,6 +3251,8 @@ async function runGeneration(evaluateOnly) {
     $("genStopBadge").textContent = res.stop_reason || "";
     renderGeneration();
     await renderGenerationCharts();
+    renderGenVoronoi();
+    if (S.voronoiLayerData) renderVoronoi();
     if (S.lastTab === "space" && S.points) renderSpaceCharts();
   } catch (err) {
     $("genOutput").textContent = String(err.message || err);
@@ -2640,6 +3338,84 @@ function renderGeneration() {
   renderGenTable();
   renderGenFormula();
   renderGenAllLayers();
+  renderSentenceLikeness(g);
+}
+
+function segmentTrainLikeness(seg) {
+  if (!seg) return null;
+  const f = seg.feature_likeness;
+  const p = seg.model_likelihood_percentile;
+  if (f != null && p != null) return 0.5 * f + 0.5 * p;
+  if (f != null) return f;
+  if (p != null) return p;
+  return null;
+}
+
+function renderSentenceLikeness(g) {
+  if (!$("sentenceScore")) return;
+  const s = g?.voronoi?.summary;
+  if (!g || !s) {
+    $("sentenceScore").textContent = "–";
+    $("sentenceScore").style.color = "var(--muted)";
+    $("sentenceLabel").textContent = "Voronoi-Daten noch nicht verfügbar";
+    $("sentenceMatch").textContent = "Starte Training / Live-Feature-Space, damit exakte Punkt-Voronoi und k-Means-Regionen berechnet werden.";
+    $("sentenceHint").textContent = "";
+    $("sentenceProgress").style.width = "0%";
+    $("sentenceTable").innerHTML = `<tbody><tr><td class="hint">Noch keine Voronoi-Generierung.</td></tr></tbody>`;
+    $("sentenceExcerpt").style.display = "none";
+    return;
+  }
+  const score = s.train_likeness;
+  if (score == null) {
+    $("sentenceScore").textContent = "–";
+    $("sentenceScore").style.color = "var(--muted)";
+    $("sentenceProgress").style.width = "0%";
+  } else {
+    $("sentenceScore").textContent = fmtPct(score);
+    $("sentenceScore").style.color = scoreColor(score);
+    $("sentenceProgress").style.width = `${100 * score}%`;
+  }
+  $("sentenceLabel").textContent = `${s.train_likeness_label || ""} · Bezug: ${s.train_likeness_scope === "prompt" ? "Prompt" : "Gesamt"}`;
+  $("sentenceMatch").textContent = "Exakte Punkt-Voronoi (jeder Trainingspunkt ist ein Kern) + grobe k-Means-Regionen. Distanz und Regionen werden im vollen Residualraum berechnet.";
+  const totalTrain = (S.voronoiLayers || []).reduce((a, l) => a + Number(l.n_train || 0), 0);
+  const layerHit = g.voronoi?.layers ? Object.values(g.voronoi.layers) : [];
+  const totalHit = layerHit.reduce((a, l) => a + Number(l.n_hit || 0), 0);
+  const totalRegions = layerHit.reduce((a, l) => a + Number(l.k || 0), 0);
+  const ml = g.sentence?.overall;
+  $("sentenceHint").textContent =
+    `Voronoi-Quelle: ${g.voronoi.source === "live" ? "Live" : "Volle Daten"} · `
+    + `${totalHit}/${totalRegions} Regionen getroffen · ${totalTrain.toLocaleString("de-DE")} exakte Trainingspunkte über alle Layer`
+    + (ml?.perplexity != null ? ` · Modell-PPL (sekundär) ${fmtNum(ml.perplexity, 2)}` : "");
+  $("sentenceExcerpt").style.display = "none";
+  const rows = [
+    ["Prompt", s.prompt],
+    ["Generiert", s.generated],
+    ["Gesamt", s.overall],
+  ].map(([label, seg]) => {
+    if (!seg) return "";
+    const tl = seg.train_likeness;
+    const layers = Object.values(seg.layers || {});
+    const visited = layers.length
+      ? layers.reduce((a, l) => a + Number(l.hit_fraction || 0), 0) / layers.length
+      : null;
+    return `<tr>
+      <td>${label}</td>
+      <td class="num" style="color:${tl == null ? "var(--muted)" : scoreColor(tl)}">${tl == null ? "–" : fmtPct(tl)}</td>
+      <td class="num">${seg.nn_percentile_mean == null ? "–" : fmtPct(seg.nn_percentile_mean)}</td>
+      <td class="num">${seg.nn_percentile_max == null ? "–" : fmtPct(seg.nn_percentile_max)}</td>
+      <td class="num">${fmtNum(seg.d_nn_mean, 4)}</td>
+      <td class="num">${seg.coarse_p_cell_mean == null ? "–" : fmtNum(seg.coarse_p_cell_mean, 3)}</td>
+      <td class="num">${seg.cell_fraction_mean == null ? "–" : fmtPct(seg.cell_fraction_mean)}</td>
+      <td class="num">${visited == null ? "–" : fmtPct(visited)}</td>
+      <td class="num">${seg.n_tokens}</td>
+    </tr>`;
+  }).join("");
+  $("sentenceTable").innerHTML = `
+    <thead><tr>
+      <th>Segment</th><th>Trainingsnähe</th><th>NN-Perzentil</th><th>NN max</th>
+      <th>d_nn mean</th><th>Coarse p_cell</th><th>Zellanteil</th><th>Regionen besucht</th><th>Tokens</th>
+    </tr></thead>
+    <tbody>${rows}</tbody>`;
 }
 
 async function renderGenerationCharts() {

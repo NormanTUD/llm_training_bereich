@@ -37,6 +37,8 @@ einfach mit `python3` ausführen kannst.
   - Composite-Score (Gewichte konfigurierbar)
 - **Kein Auto-Training:** Die App startet im Idle-Zustand; Training beginnt erst
   über „Training starten“ oder `--train`.
+- **Stoppen:** Training und laufende Live-Builds lassen sich kooperativ beenden.
+  Der aktuelle Schritt wird noch abgeschlossen, der Checkpoint bleibt erhalten.
 - **Hyperparameter-Formular** mit Validierung: Layer, Heads, `d_model`, `d_ff`,
   Kontext, Training, Aktivierungen, Cluster, Metriken und Live-Parameter.
   Ungültige Kombinationen (z. B. Heads, die `d_model` nicht teilen) werden
@@ -48,6 +50,14 @@ einfach mit `python3` ausführen kannst.
 - **Alle Layer auf einen Blick:** Layer-Übersicht, Cluster-Zählung pro Cluster
   und All-Layer-Tabellen für jedes ausgewählte Token mit Cluster-ID,
   Zellbelegung, Distanz und Score.
+- **Modell-Summary:** Parameter gesamt/trainierbar, Aufschlüsselung pro Block
+  und Modul, Modell-/AdamW-Speicher, Kontext, Vokabular, Weight Tying, grobe
+  Forward-FLOPs pro Token und KV-Cache-Größe — auch live für den aktuellen
+  Formular-Entwurf, ohne Training.
+- **Satz-Trainingsnähe im Generator:** Modell-Likelihood (Lehrer-Zwang und
+  generierte Tokens), kalibriert gegen Trainingsfenster, plus Feature-Space-
+  Nähe, Coverage, exakter Trainingstext-Treffer und eine gemeinsame
+  „Trainingsnähe“ mit Einzelwerten pro Prompt/Generierung/Gesamt.
 - GUI:
   - Pipeline-Fortschritt und Logs
   - actionable Readiness-Meldungen (Titel, Grund, nächste Aktion)
@@ -221,6 +231,13 @@ Der Text wird aus mehreren Project-Gutenberg-Spiegeln geladen, weil
 `www.gutenberg.org` zeitweise wegen Wartung nicht erreichbar sein kann. Die
 relevanten URLs stehen in `config.example.json` unter `data.urls`.
 
+- Das Inhaltsverzeichnis wird vor dem Training entfernt, damit kleine Modelle
+  nicht die „Von der …“-TOC-Zeilen statt Prosa lernen.
+- **Spotlight-Satz:** Der Satz `Der Mensch ist ein Seil,` wird standardmäßig
+  50× an die Trainingssequenz angehängt (`data.spotlight_text`,
+  `data.spotlight_repeats`). Das stellt sicher, dass das Default-Modell den
+  Beispielsatz vervollständigen kann. Die Feature-Space-Aktivierungen werden
+  weiterhin auf dem Originaltext berechnet, nicht auf den Wiederholungen.
 - Standard-Holdout: 8% der Paragraphen, zusammenhängend am Ende des Buchs.
 - `split_mode = "random"` hält zufällige Paragraphen zurück.
 - `split_mode = "none"` trainiert alles; dann gibt es keine Holdout-Kalibrierung.
@@ -556,6 +573,39 @@ p = \operatorname{softmax}(z/T)
 Das ergänzt die Feature-Space-Novelty um die Unsicherheit des Modells über das
 nächste Token.
 
+### Satz-Trainingsnähe
+
+Für den Prompt und die Generierung werden die Token-Wahrscheinlichkeiten
+(Lehrer-Zwang bzw. rohe Modellwahrscheinlichkeit der generierten Tokens)
+zusammengefasst:
+
+```math
+\overline{\log p} = \frac{1}{T}\sum_{t=1}^{T}\log p_\theta(x_t\mid x_{<t}),
+\qquad
+\mathrm{PPL}=\exp(-\overline{\log p})
+```
+
+Die Modell-Likelihood wird gegen die mittleren Log-Wahrscheinlichkeiten von
+Trainingsfenstern kalibriert:
+
+```math
+p_{\text{likelihood}}(s)=\frac{1}{N}\sum_{i=1}^{N}\mathbf{1}[\ell_i\le\ell(s)]
+```
+
+Feature-Nähe und gemeinsame Trainingsnähe:
+
+```math
+\text{feature\_likeness}=0.5\,(1-\overline{S})+0.5\,\mathrm{cov}
+```
+
+```math
+\text{train\_likeness}=0.5\,\text{feature\_likeness}+0.5\,p_{\text{likelihood}}
+```
+
+Zusätzlich wird geprüft, ob der Prompt wörtlich im bereinigten Trainingstext
+vorkommt; wenn ja, zeigt die GUI den Textausschnitt. Der große Score bezieht
+sich auf den Prompt, die Tabelle zeigt Prompt, Generierung und Gesamt getrennt.
+
 ## GUI
 
 ### Pipeline
@@ -581,7 +631,13 @@ Textauszug.
 
 ### Training
 
-Loss-Kurve (Train/Val), Modellparameter, Checkpoints und History-Tabelle.
+- **Modell-Summary:** Parameteranzahl gesamt/trainierbar, Modell- und
+  AdamW-Speicher, Kontext, Vokabular, Weight Tying, grobe FLOPs pro Token,
+  KV-Cache-Größe sowie Tabellen pro Block und pro Modul.
+  Die Summary wird aus der Config gebaut (ohne Training) und aktualisiert sich
+  auch für Änderungen im Hyperparameter-Formular; notfalls über
+  „Aktualisieren“.
+- Loss-Kurve (Train/Val), Checkpoints und History-Tabelle.
 
 ### Feature Space
 
@@ -627,6 +683,13 @@ Loss-Kurve (Train/Val), Modellparameter, Checkpoints und History-Tabelle.
   inklusive Hintergrund und Voronoi.
 - Token-Tabelle: aggregierter Score plus Details für den gewählten Space/Layer.
 - Formel-Panel: eingesetzte Zahlen für das ausgewählte Token.
+- **Trainingsnähe des Satzes:** großer Score für den Prompt (bzw. Gesamt ohne
+  Prompt), Tabelle mit Prompt/Generiert/Gesamt, Modell-Likelihood-Perzentil,
+  GeoProb, Perplexität, Feature-Nähe, Coverage, Novelty und exaktem
+  Trainingstext-Treffer inklusive Textausschnitt. Die Modell-Likelihood wird
+  gegen Trainingsfenster kalibriert; bei kleinen/untrainierten Modellen ist
+  das Perzentil nur eingeschränkt aussagekräftig. Feature-Nähe und exakter
+  Treffer bleiben davon unabhängig.
 
 ### Formeln & Methodik
 
@@ -644,6 +707,8 @@ Wichtige Felder:
 | `data.val_fraction` | Holdout-Anteil |
 | `data.split_mode` | `contiguous`, `random`, `none` |
 | `data.max_chars` | Text begrenzen (0 = alles) |
+| `data.spotlight_text` | Satz, der beim Training wiederholt wird |
+| `data.spotlight_repeats` | Anzahl der Spotlight-Wiederholungen (0 = aus) |
 | `model.context_length` | Kontextfenster |
 | `model.n_layers`, `model.d_model` | Modellgröße |
 | `train.max_steps` | Trainingsschritte |

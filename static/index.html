@@ -29,6 +29,7 @@
   <button data-tab="data">Daten &amp; Tokens</button>
   <button data-tab="training">Training</button>
   <button data-tab="space">Feature Space</button>
+  <button data-tab="voronoi">Voronoi</button>
   <button data-tab="generator">Generator</button>
   <button data-tab="formulas">Formeln &amp; Methodik</button>
 </nav>
@@ -206,6 +207,34 @@
 
   <!-- ============================================================ TRAINING -->
   <section id="tab-training" class="tab-panel">
+    <div class="card">
+      <div class="card-head">
+        <h2>Modell-Summary</h2>
+        <div class="row gap">
+          <span class="hint" id="modelSummaryHint">Parameter, Speicher, grobe FLOPs</span>
+          <button id="btnModelSummary" class="btn ghost">Aktualisieren</button>
+        </div>
+      </div>
+      <div id="modelSummary" class="kv"></div>
+      <div class="grid two" style="margin-top:12px">
+        <div>
+          <h3>Parameter pro Block</h3>
+          <div class="table-wrap">
+            <table id="modelBlockTable" class="data-table"></table>
+          </div>
+        </div>
+        <div>
+          <h3>Module</h3>
+          <div class="table-wrap">
+            <table id="modelModuleTable" class="data-table"></table>
+          </div>
+        </div>
+      </div>
+      <div class="formula-inline">
+        <div class="math" data-tex="N_{\text{params}} = \sum_i \operatorname{numel}(W_i)"></div>
+      </div>
+    </div>
+
     <div class="grid two">
       <div class="card">
         <div class="card-head">
@@ -386,6 +415,96 @@
     </div>
   </section>
 
+  <!-- ============================================================= VORONOI -->
+  <section id="tab-voronoi" class="tab-panel">
+    <div class="card controls-card">
+      <div class="controls">
+        <label>Residual-Layer
+          <select id="voroLayerSelect"></select>
+        </label>
+        <label>k Regionen
+          <input id="voroKInput" type="number" min="2" max="1024" value="64">
+        </label>
+        <label>Punkte
+          <select id="voroSampleSelect">
+            <option value="2000">2 000</option>
+            <option value="6000" selected>6 000</option>
+            <option value="12000">12 000</option>
+            <option value="24000">24 000</option>
+          </select>
+        </label>
+        <label>Färbung
+          <select id="voroColorSelect">
+            <option value="coarse">Grobe Region</option>
+            <option value="density">Zellanteil</option>
+          </select>
+        </label>
+        <label class="check"><input type="checkbox" id="voroShowCells" checked> Voronoi</label>
+        <span id="voroSourceBadge" class="badge muted">–</span>
+        <span id="voroLoading" class="hint"></span>
+      </div>
+      <div id="voroWarning" class="warn-box hidden"></div>
+    </div>
+
+    <div class="grid space-grid">
+      <div class="card">
+        <div class="card-head">
+          <h2 id="voroTitle">Voronoi · Residual</h2>
+          <span class="hint" id="voroHint"></span>
+        </div>
+        <canvas id="voroScatter" class="chart scatter"></canvas>
+        <div class="legend" id="voroLegend"></div>
+        <div class="formula-inline">
+          <div class="math" data-tex="a(x)=\arg\min_{s\in\mathcal{S}}\lVert x-s\rVert_2,\qquad \mathcal{S}=\text{alle Trainingspunkte}"></div>
+        </div>
+      </div>
+      <div class="card side-card">
+        <h2>Exakte Punkt-Voronoi</h2>
+        <div id="voroExactInfo" class="kv"></div>
+        <div id="voroPointInfo" class="hint"></div>
+        <h3 style="margin-top:14px">Grobe Regionen</h3>
+        <div id="voroCoarseInfo" class="kv"></div>
+        <p class="hint">
+          Jeder Trainingspunkt ist ein exakter Voronoi-Kern. Die k-Means-Regionen
+          sind die grobe Ebene für Belegung, Hit/Unhit und Dichte. Distanzen werden
+          im vollen Residualraum berechnet; PCA ist nur die Darstellung.
+        </p>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Hit/Unhit pro Layer</h2>
+        <span class="hint" id="voroHitHint"></span>
+      </div>
+      <canvas id="voroHitHeatmap" class="chart"></canvas>
+      <div class="table-wrap" style="margin-top:10px">
+        <table id="voroLayerTable" class="data-table"></table>
+      </div>
+    </div>
+
+    <div class="grid two">
+      <div class="card">
+        <div class="card-head">
+          <h2>Regionen des gewählten Layers</h2>
+          <span class="hint">Training + Treffer der Generierung</span>
+        </div>
+        <div class="table-wrap">
+          <table id="voroClusterTable" class="data-table"></table>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <h2>Nächste Trainingspunkte (Seeds)</h2>
+          <span class="hint" id="voroSeedHint"></span>
+        </div>
+        <div class="table-wrap">
+          <table id="voroSeedTable" class="data-table"></table>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <!-- ============================================================ GENERATOR -->
   <section id="tab-generator" class="tab-panel">
     <div class="grid two">
@@ -421,6 +540,42 @@
           <span id="genStepLabel" class="hint">0 / 0</span>
         </div>
         <div id="genOverall" class="kv"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Trainingsnähe des Satzes</h2>
+        <span class="hint" id="sentenceHint"></span>
+      </div>
+      <div class="sentence-head">
+        <div class="sentence-score" id="sentenceScore">–</div>
+        <div>
+          <div class="score-label" id="sentenceLabel"></div>
+          <div class="hint" id="sentenceMatch"></div>
+        </div>
+      </div>
+      <div class="progress"><div id="sentenceProgress" class="progress-fill"></div></div>
+      <div class="table-wrap" style="margin-top:10px">
+        <table id="sentenceTable" class="data-table"></table>
+      </div>
+      <div id="sentenceExcerpt" class="text-preview" style="margin-top:10px; display:none"></div>
+      <div class="formula-inline">
+        <div class="math" data-tex="\text{train\_likeness}=0.5\,\text{feature\_likeness}+0.5\,p_{\text{likelihood}}"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Voronoi pro Layer</h2>
+        <span class="hint" id="genVoroHint"></span>
+      </div>
+      <canvas id="genVoroHeatmap" class="chart"></canvas>
+      <div class="table-wrap" style="margin-top:10px">
+        <table id="genVoroLayerTable" class="data-table"></table>
+      </div>
+      <div class="formula-inline">
+        <div class="math" data-tex="\text{Hit-Rate}_\ell = \frac{|\{c : \text{Token in } c\}|}{k_\ell}"></div>
       </div>
     </div>
 

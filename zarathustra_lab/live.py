@@ -14,7 +14,8 @@ from .clustering import get_or_build_cluster
 from .config import Config
 from .metrics import Scorer, compute_metrics_artifacts
 from .stats import compute_stats
-from .utils import StopRequested, ensure_dir, now_iso, write_json
+from .utils import StopRequested, ensure_dir, now_iso, read_json, write_json
+from .voronoi import build_voronoi_layer
 
 
 def _stats_fingerprint(cfg: Config, prefix: str) -> str:
@@ -157,6 +158,29 @@ def build_live_feature_space(
     metrics_index = compute_metrics_artifacts(
         live_cfg, live_token_data, state=state, log=log, stop_event=stop_event
     )
+    voronoi_index = {"specs": []}
+    if main_config.voronoi.enabled and main_config.voronoi.build_live:
+        specs = [s for s in specs if s.get("space") == "residual"]
+        specs.sort(key=lambda s: int(s.get("layer", 0)))
+        for i, spec in enumerate(specs):
+            if stop_event is not None and stop_event.is_set():
+                raise StopRequested("Live-Voronoi gestoppt.")
+            if state is not None:
+                state.update(
+                    stage="voronoi",
+                    stage_progress=i / max(1, len(specs)),
+                    message=f"Live-Voronoi: residual L{int(spec['layer'])}",
+                )
+            build_voronoi_layer(
+                live_cfg,
+                "residual",
+                int(spec["layer"]),
+                live_token_data,
+                state=state,
+                log=log,
+                stop_event=stop_event,
+            )
+        voronoi_index = read_json(build_dir / "voronoi" / "index.json", default={"specs": []})
     scorer = Scorer(live_cfg)
 
     meta = {
@@ -183,6 +207,7 @@ def build_live_feature_space(
         "activation_index": act_index,
         "stats_index": stats_index,
         "metrics_index": metrics_index,
+        "voronoi_index": voronoi_index,
         "meta": meta,
     }
 

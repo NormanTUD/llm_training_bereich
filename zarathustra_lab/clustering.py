@@ -839,9 +839,15 @@ def cluster_sweep(
             config, stats_index, space, layer, mode=mode, n_bins=config.clustering.n_bins, log=log
         )
         summary = model.summary()
+        if mode == "kmeans":
+            effective_n = int(config.clustering.kmeans_clusters)
+        elif mode == "pq":
+            effective_n = int(config.clustering.pq_codebook_size)
+        else:
+            effective_n = int(config.clustering.n_bins)
         points.append(
             {
-                "n_bins": int(config.clustering.n_bins),
+                "n_bins": effective_n,
                 "n_clusters": summary["n_clusters"],
                 "effective_clusters": summary["n_clusters_effective"],
                 "coverage_90": summary["coverage_90"],

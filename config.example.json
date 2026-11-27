@@ -1,7 +1,7 @@
 {
   "data": {
     "data_dir": "data",
-    "run_dir": "runs/smoke",
+    "run_dir": "runs/default",
     "text_path": "data/zarathustra.txt",
     "raw_path": "data/zarathustra_raw.txt",
     "urls": [
@@ -15,19 +15,19 @@
     "val_fraction": 0.08,
     "split_mode": "contiguous",
     "min_paragraph_chars": 20,
-    "max_chars": 30000,
+    "max_chars": 0,
     "seed": 42
   },
   "tokenizer": {
-    "vocab_size": 1024,
+    "vocab_size": 2048,
     "min_frequency": 2
   },
   "model": {
     "context_length": 64,
-    "n_layers": 1,
+    "n_layers": 2,
     "n_heads": 4,
     "d_model": 64,
-    "d_ff": 128,
+    "d_ff": 256,
     "dropout": 0.1,
     "tie_weights": true,
     "init_std": 0.02
@@ -35,17 +35,17 @@
   "train": {
     "device": "auto",
     "batch_size": 16,
-    "max_steps": 30,
-    "eval_interval": 40,
-    "eval_batches": 5,
+    "max_steps": 800,
+    "eval_interval": 100,
+    "eval_batches": 10,
     "learning_rate": 0.0003,
     "weight_decay": 0.01,
     "warmup_steps": 100,
     "grad_clip": 1.0,
-    "patience": 2,
+    "patience": 4,
     "num_threads": 4,
     "log_interval": 20,
-    "quick": true,
+    "quick": false,
     "seed": 42
   },
   "activations": {
@@ -59,25 +59,25 @@
     "overlap": 0.5,
     "storage_dtype": "float16",
     "exclude_special": true,
-    "stats_sample": 2000,
-    "pca_store_dims": 8,
-    "pca_fit_sample": 2000,
-    "knn_k": 5,
-    "knn_ref_size": 1000,
-    "knn_calib_size": 300,
-    "metric_sample": 300,
+    "stats_sample": 20000,
+    "pca_store_dims": 16,
+    "pca_fit_sample": 20000,
+    "knn_k": 10,
+    "knn_ref_size": 16000,
+    "knn_calib_size": 4000,
+    "metric_sample": 4000,
     "seed": 42
   },
   "clustering": {
-    "grid_mode": "pca",
-    "n_bins": 6,
+    "grid_mode": "full",
+    "n_bins": 4,
     "pca_grid_dims": 4,
     "pq_blocks": 8,
     "pq_codebook_size": 16,
     "kmeans_clusters": 64,
     "kmeans_dims": 32,
-    "kmeans_iterations": 8,
-    "kmeans_sample": 1000,
+    "kmeans_iterations": 20,
+    "kmeans_sample": 16000,
     "bin_low_q": 0.5,
     "bin_high_q": 99.5,
     "sweep_n_bins": [
@@ -94,7 +94,7 @@
       24,
       32
     ],
-    "sweep_sample": 1000,
+    "sweep_sample": 12000,
     "viz_bins": 8,
     "viz_dims": 2,
     "seed": 42
@@ -114,7 +114,7 @@
   },
   "server": {
     "host": "127.0.0.1",
-    "port": 8877,
-    "open_browser": false
+    "port": 8765,
+    "open_browser": true
   }
 }

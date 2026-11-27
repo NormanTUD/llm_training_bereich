@@ -4,6 +4,7 @@ const S = {
   spaces: [],
   dataset: null,
   training: null,
+  overview: null,
   space: null,
   points: null,
   rawPoints: null,
@@ -20,7 +21,9 @@ const S = {
     colorBy: "split",
     showVoronoi: true,
     showDensity: true,
+    view3d: false,
   },
+  rot3d: { rx: -0.35, ry: 0.55 },
   loadedReady: false,
   loadingReady: false,
   configDirty: false,
@@ -201,7 +204,14 @@ function initControls() {
     onSelectionChange();
   });
   $("layerSelect").addEventListener("change", onSelectionChange);
-  $("clusterMode").addEventListener("change", updateSelectionFromControls);
+  $("clusterMode").addEventListener("change", () => {
+    const mode = $("clusterMode").value;
+    const cl = S.config?.clustering || {};
+    if (mode === "kmeans") $("nBinsInput").value = cl.kmeans_clusters || 64;
+    else if (mode === "pq") $("nBinsInput").value = cl.pq_codebook_size || 16;
+    else $("nBinsInput").value = cl.n_bins || 4;
+    updateSelectionFromControls();
+  });
   $("nBinsInput").addEventListener("change", updateSelectionFromControls);
   $("sampleSize").addEventListener("change", () => {
     updateSelectionFromControls();
@@ -216,6 +226,10 @@ function initControls() {
     if (S.points) renderSpaceCharts();
   });
   $("showDensity").addEventListener("change", () => {
+    updateSelectionFromControls();
+    if (S.points) renderSpaceCharts();
+  });
+  $("view3d").addEventListener("change", () => {
     updateSelectionFromControls();
     if (S.points) renderSpaceCharts();
   });
@@ -309,7 +323,7 @@ function renderStatus(st) {
   log.textContent = (st.logs || []).join("\n");
   if ($("autoScrollLog").checked) log.scrollTop = log.scrollHeight;
 
-  if (!S.configDirty && st.config) {
+  if (!S.configDirty && document.activeElement !== $("configEditor") && st.config) {
     S.config = st.config;
     $("configEditor").value = JSON.stringify(st.config, null, 2);
   }
@@ -369,20 +383,23 @@ async function saveConfig(action) {
 async function loadAllReady() {
   S.loadingReady = true;
   try {
-    const [spaces, dataset, training, config] = await Promise.all([
+    const [spaces, dataset, training, config, overview] = await Promise.all([
       api("/api/spaces"),
       api("/api/dataset"),
       api("/api/training"),
       api("/api/config"),
+      api("/api/overview"),
     ]);
     S.spaces = spaces;
     S.dataset = dataset;
     S.training = training;
     S.config = config;
+    S.overview = overview;
     if (!S.configDirty) $("configEditor").value = JSON.stringify(config, null, 2);
     populateSpaceSelects();
     renderDataset();
     renderTraining();
+    renderOverview();
     await loadSpace();
     if (S.lastTab === "generator" && S.generation) renderGenerationCharts();
     S.loadedReady = true;
@@ -441,6 +458,7 @@ function updateSelectionFromControls() {
   S.selection.colorBy = $("colorBy").value;
   S.selection.showVoronoi = $("showVoronoi").checked;
   S.selection.showDensity = $("showDensity").checked;
+  S.selection.view3d = $("view3d").checked;
 }
 
 function onSelectionChange() {
@@ -567,6 +585,8 @@ async function loadSpace() {
   const req = ++S.spaceReq;
   const sel = S.selection;
   const q = `space=${encodeURIComponent(sel.space)}&layer=${sel.layer}&mode=${encodeURIComponent(sel.mode)}&n_bins=${sel.n_bins}`;
+  $("scatterTitle").textContent = `lade ${sel.space} · Layer ${sel.layer} ...`;
+  $("scatterHint").textContent = "";
   try {
     const [details, points] = await Promise.all([
       api(`/api/space?${q}`),
@@ -581,6 +601,58 @@ async function loadSpace() {
   } catch (err) {
     toast(`Space laden fehlgeschlagen: ${err.message || err}`, "error");
   }
+}
+
+function renderOverview() {
+  if (!S.overview) return;
+  const o = S.overview.overall || {};
+  const tr = o.train || {};
+  const va = o.val || {};
+  const trm = o.train_max || {};
+  const vam = o.val_max || {};
+  $("overviewSummary").innerHTML = [
+    ["Modus", `${S.overview.cluster_mode} · n=${S.overview.n_bins}`],
+    ["Train-Stichprobe", S.overview.train_sample_size?.toLocaleString("de-DE")],
+    ["Val-Stichprobe", S.overview.val_sample_size?.toLocaleString("de-DE")],
+    ["Train mean", fmtNum(tr.mean, 4)],
+    ["Train p90", fmtNum(tr.p90, 4)],
+    ["Train p99", fmtNum(tr.p99, 4)],
+    ["Train worst-layer mean", fmtNum(trm.mean, 4)],
+    ["Train worst-layer p99", fmtNum(trm.p99, 4)],
+    ["Val mean", fmtNum(va.mean, 4)],
+    ["Val p90", fmtNum(va.p90, 4)],
+    ["Val p99", fmtNum(va.p99, 4)],
+    ["Val worst-layer mean", fmtNum(vam.mean, 4)],
+    ["Val worst-layer p99", fmtNum(vam.p99, 4)],
+    ["Gewichte", Object.entries(S.overview.weights || {}).map(([k, v]) => `${k}=${fmtNum(v, 2)}`).join(" · ")],
+  ].map(([k, v]) => `<div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(String(v ?? "–"))}</div>`).join("");
+
+  const rows = (S.overview.specs || []).map((s) => {
+    const t = s.train || {};
+    const v = s.val || {};
+    return `<tr>
+      <td>${escapeHtml(s.space)}</td>
+      <td class="num">${s.layer}</td>
+      <td>${escapeHtml(s.mode || "")}</td>
+      <td class="num">${s.n_clusters ?? "–"}</td>
+      <td class="num">${fmtNum(t.mean)}</td>
+      <td class="num">${fmtNum(t.p90)}</td>
+      <td class="num">${fmtNum(t.p99)}</td>
+      <td class="num">${fmtNum(v.mean)}</td>
+      <td class="num">${fmtNum(v.p90)}</td>
+      <td class="num">${fmtNum(v.p99)}</td>
+      <td class="num">${fmtPct(s.train_coverage_rate)}</td>
+      <td class="num">${fmtPct(s.val_coverage_rate)}</td>
+    </tr>`;
+  }).join("");
+  $("overviewTable").innerHTML = `
+    <thead><tr>
+      <th>Space</th><th>Layer</th><th>Modus</th><th>Cluster</th>
+      <th>Train mean</th><th>Train p90</th><th>Train p99</th>
+      <th>Val mean</th><th>Val p90</th><th>Val p99</th>
+      <th>Cov train</th><th>Cov val</th>
+    </tr></thead>
+    <tbody>${rows}</tbody>`;
 }
 
 function renderSpaceDetails() {
@@ -651,10 +723,14 @@ function sweepHint(sweep) {
   const targets = [16, 32, 64, 128, 256];
   const parts = [];
   targets.forEach((t) => {
-    const hit = pts.find((p) => p.n_clusters >= t);
-    if (hit) parts.push(`~${t} Cluster → n_bins ${hit.n_bins}`);
+    const hit = pts.reduce((best, p) => (
+      Math.abs(p.n_clusters - t) < Math.abs(best.n_clusters - t) ? p : best
+    ), pts[0]);
+    if (hit && hit.n_clusters >= t * 0.6 && hit.n_clusters <= t * 1.6) {
+      parts.push(`~${t} Cluster → n_bins ${hit.n_bins}`);
+    }
   });
-  if (!parts.length) return "Kein n_bins in der Sweep-Liste erreicht die Ziel-Clusterzahl; erhöhe n_bins oder nutze PCA/PQ/k-Means.";
+  if (!parts.length) return "Kein n_bins der Sweep-Liste trifft eine sinnvolle Ziel-Clusterzahl. Im Full-Space-Grid ist das normal; nutze PCA/PQ/k-Means oder ein anderes n_bins.";
   return `Sweep auf ${pts[0].n_sample?.toLocaleString("de-DE")} Tokens: ${parts.join(" · ")}.`;
 }
 
@@ -688,6 +764,7 @@ function buildTrajectory() {
     traj.push({
       x: spec.pca[0],
       y: spec.pca[1],
+      z: spec.pca[2] ?? 0,
       score: spec.score,
       coverage: spec.coverage,
       token: t.token,
@@ -705,7 +782,7 @@ function drawSpaceScatter() {
   const pts = S.points;
   const [xLabel, yLabel] = pcaLabels();
   const traj = buildTrajectory();
-  drawScatter($("spaceScatter"), {
+  const common = {
     background: pts.background,
     points: pts.points,
     viz: pts.viz,
@@ -716,8 +793,134 @@ function drawSpaceScatter() {
     trajectory: traj,
     xLabel,
     yLabel,
+    zLabel: "PC3",
     onMetricClick: (item) => inspectIndex(item.idx),
     onTrajectoryClick: (item) => selectGenToken(item.tokenIndex, item.specKey),
+  };
+  if (S.selection.view3d) {
+    drawScatter3D($("spaceScatter"), common);
+    return;
+  }
+  drawScatter($("spaceScatter"), common);
+}
+
+function drawScatter3D(canvas, opts) {
+  const { ctx, w, h } = setupCanvas(canvas);
+  if (w < 20 || h < 20) return;
+  ctx.clearRect(0, 0, w, h);
+  const bg = opts.background || { x: [], y: [], z: [], split: [] };
+  const pts = opts.points || [];
+  const traj = opts.trajectory || [];
+  let xmin = Infinity, xmax = -Infinity, ymin = Infinity, ymax = -Infinity, zmin = Infinity, zmax = -Infinity;
+  const add = (x, y, z) => {
+    if (Number.isFinite(x)) { xmin = Math.min(xmin, x); xmax = Math.max(xmax, x); }
+    if (Number.isFinite(y)) { ymin = Math.min(ymin, y); ymax = Math.max(ymax, y); }
+    if (Number.isFinite(z)) { zmin = Math.min(zmin, z); zmax = Math.max(zmax, z); }
+  };
+  (bg.x || []).forEach((x, i) => add(x, bg.y?.[i], bg.z?.[i] ?? 0));
+  pts.forEach((p) => add(p.x, p.y, p.z ?? 0));
+  traj.forEach((p) => add(p.x, p.y, p.z ?? 0));
+  if (!Number.isFinite(xmin) || !Number.isFinite(ymin) || !Number.isFinite(zmin)) {
+    xmin = -1; xmax = 1; ymin = -1; ymax = 1; zmin = -1; zmax = 1;
+  }
+  const pad = (a, b) => { const d = (b - a) || 1; return [a - d * 0.08, b + d * 0.08]; };
+  [xmin, xmax] = pad(xmin, xmax);
+  [ymin, ymax] = pad(ymin, ymax);
+  [zmin, zmax] = pad(zmin, zmax);
+  const nx = (v) => ((v - xmin) / (xmax - xmin)) * 2 - 1;
+  const ny = (v) => ((v - ymin) / (ymax - ymin)) * 2 - 1;
+  const nz = (v) => ((v - zmin) / (zmax - zmin)) * 2 - 1;
+  const { rx, ry } = S.rot3d;
+  const cosY = Math.cos(ry), sinY = Math.sin(ry);
+  const cosX = Math.cos(rx), sinX = Math.sin(rx);
+  const cx = w / 2;
+  const cy = h / 2 + 10;
+  const R = Math.min(w, h) * 0.34;
+  const proj = (x, y, z) => {
+    const x1 = x * cosY + z * sinY;
+    const z1 = -x * sinY + z * cosY;
+    const y1 = y * cosX - z1 * sinX;
+    const z2 = y * sinX + z1 * cosX;
+    const persp = 1 / (2.5 - z2 * 0.5);
+    return { px: cx + x1 * R * persp * 1.6, py: cy - y1 * R * persp * 1.6, depth: z2 };
+  };
+  ctx.fillStyle = "#080d13";
+  ctx.fillRect(0, 0, w, h);
+  const o = proj(0, 0, 0);
+  const ax = proj(1, 0, 0), ay = proj(0, 1, 0), az = proj(0, 0, 1);
+  ctx.strokeStyle = "rgba(146,162,181,0.55)";
+  ctx.lineWidth = 1.2;
+  [[ax, opts.xLabel || "PC1"], [ay, opts.yLabel || "PC2"], [az, opts.zLabel || "PC3"]].forEach(([p, label]) => {
+    ctx.beginPath(); ctx.moveTo(o.px, o.py); ctx.lineTo(p.px, p.py); ctx.stroke();
+    ctx.fillStyle = "#c7d3e2";
+    ctx.font = "11px ui-sans-serif, system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(label, p.px, p.py - 6);
+  });
+  const drawList = [];
+  const bgSplit = bg.split || [];
+  for (let i = 0; i < (bg.x || []).length; i++) {
+    const p = proj(nx(bg.x[i]), ny(bg.y?.[i] ?? 0), nz(bg.z?.[i] ?? 0));
+    drawList.push({
+      ...p,
+      color: bgSplit[i] === 1 ? "rgba(251,191,36,0.32)" : "rgba(96,165,250,0.26)",
+      size: 1.8,
+      interactive: false,
+    });
+  }
+  const colorBy = opts.colorBy || "split";
+  pts.forEach((item) => {
+    const p = proj(nx(item.x), ny(item.y), nz(item.z ?? 0));
+    let color = scoreColor(item.score);
+    if (colorBy === "split") color = item.split === 1 ? "#fbbf24" : "#60a5fa";
+    else if (colorBy === "coverage") color = item.coverage ? "#34d399" : "#fb7185";
+    else if (colorBy === "cluster") color = catColor(item.cluster_id ?? 0);
+    else if (colorBy === "p_global") color = globalColor(item.p_global ?? 0);
+    drawList.push({ ...p, color, size: 3.2, item, kind: "metric", interactive: true });
+  });
+  drawList.sort((a, b) => a.depth - b.depth);
+  drawList.forEach((p) => {
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.px, p.py, p.size, 0, Math.PI * 2);
+    ctx.fill();
+  });
+  const plotPoints = drawList.filter((p) => p.interactive).map((p) => ({ px: p.px, py: p.py, item: p.item, kind: p.kind }));
+  if (traj.length) {
+    ctx.strokeStyle = "rgba(255,255,255,0.55)";
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    traj.forEach((p, i) => {
+      const q = proj(nx(p.x), ny(p.y), nz(p.z ?? 0));
+      if (i === 0) ctx.moveTo(q.px, q.py);
+      else ctx.lineTo(q.px, q.py);
+    });
+    ctx.stroke();
+    traj.forEach((item) => {
+      const q = proj(nx(item.x), ny(item.y), nz(item.z ?? 0));
+      ctx.fillStyle = scoreColor(item.score ?? 0);
+      ctx.strokeStyle = "#0b0f14";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(q.px, q.py, 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      plotPoints.push({ px: q.px, py: q.py, item, kind: "trajectory" });
+    });
+  }
+  ctx.fillStyle = "#92a2b5";
+  ctx.font = "11px ui-sans-serif, system-ui, sans-serif";
+  ctx.textAlign = "left";
+  ctx.fillText("3D PCA · ziehen zum Drehen · Voronoi/Dichte nur in 2D", 12, 18);
+  canvas._plot = { points: plotPoints };
+  attachScatterInteractions(canvas, {
+    ...opts,
+    onRotate: (dx, dy) => {
+      $("tooltip").classList.add("hidden");
+      S.rot3d.ry += dx * 0.008;
+      S.rot3d.rx = clamp(S.rot3d.rx + dy * 0.008, -1.45, 1.45);
+      drawSpaceScatter();
+    },
   });
 }
 
@@ -912,9 +1115,19 @@ function drawScatter(canvas, opts) {
 
 function attachScatterInteractions(canvas, opts) {
   const tip = $("tooltip");
+  canvas.onmousedown = () => {
+    canvas._dragMoved = 0;
+  };
   canvas.onmousemove = (ev) => {
     const plot = canvas._plot;
     if (!plot) return;
+    if (opts.onRotate && ev.buttons === 1) {
+      const dx = ev.movementX || 0;
+      const dy = ev.movementY || 0;
+      canvas._dragMoved = (canvas._dragMoved || 0) + Math.abs(dx) + Math.abs(dy);
+      opts.onRotate(dx, dy);
+      return;
+    }
     const r = canvas.getBoundingClientRect();
     const mx = ev.clientX - r.left;
     const my = ev.clientY - r.top;
@@ -958,6 +1171,10 @@ function attachScatterInteractions(canvas, opts) {
   canvas.onclick = (ev) => {
     const plot = canvas._plot;
     if (!plot) return;
+    if ((canvas._dragMoved || 0) > 5) {
+      canvas._dragMoved = 0;
+      return;
+    }
     const r = canvas.getBoundingClientRect();
     const mx = ev.clientX - r.left;
     const my = ev.clientY - r.top;
@@ -1458,6 +1675,25 @@ function renderGeneration() {
     ["Prompt", g.prompt_text],
     ["Generiert", g.generated_text],
   ].map(([k, v]) => `<div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(String(v ?? "–"))}</div>`).join("");
+  const specRows = Object.entries(g.spec_summary || {}).map(([key, s]) => `
+    <tr>
+      <td>${escapeHtml(key)}</td>
+      <td class="num">${s.n}</td>
+      <td class="num">${fmtNum(s.score_mean)}</td>
+      <td class="num">${fmtNum(s.score_max)}</td>
+      <td class="num">${fmtPct(s.coverage_rate)}</td>
+    </tr>`).join("");
+  if (specRows) {
+    const div = document.createElement("div");
+    div.className = "table-wrap";
+    div.style.marginTop = "10px";
+    div.innerHTML = `
+      <table class="data-table">
+        <thead><tr><th>Spec</th><th>n</th><th>mean</th><th>max</th><th>Coverage</th></tr></thead>
+        <tbody>${specRows}</tbody>
+      </table>`;
+    $("genOverall").appendChild(div);
+  }
 
   renderGenTable();
   renderGenFormula();
@@ -1706,6 +1942,7 @@ function renderGenFormula() {
       <div class="k">H(next)</div><div class="v">${fmtNum(t.sampling?.entropy)}</div>
       <div class="k">top1 prob</div><div class="v">${fmtNum(t.sampling?.top1_prob)}</div>
       <div class="k">actual next prob</div><div class="v">${fmtNum(t.sampling?.actual_next_prob)}</div>
+      <div class="k">sampled prob</div><div class="v">${fmtNum(t.sampling?.sampled_prob)}</div>
     </div>
   `;
   target.appendChild(mathBlock(tex));

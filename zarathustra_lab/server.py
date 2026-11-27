@@ -15,7 +15,7 @@ from typing import Any, Dict, Optional
 
 from .clustering import cluster_sweep
 from .pipeline import Runtime
-from .tokenizer import load_token_data
+from .tokenizer import decode_token_displays, load_token_data
 from .utils import jsonable, read_json
 
 
@@ -105,6 +105,9 @@ class AppHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/spaces":
                 self._send_json(self.runtime.space_list())
+                return
+            if path == "/api/overview":
+                self._send_json(self.runtime.overview())
                 return
             if path == "/api/space":
                 space = self._qstr(q, "space", "residual") or "residual"
@@ -259,10 +262,9 @@ class AppHandler(BaseHTTPRequestHandler):
                 "vocab_size": self.runtime.tokenizer.get_vocab_size(),
                 "sample_text": sample_text,
                 "sample_ids": enc.ids[:80],
-                "sample_tokens": [
-                    self.runtime.tokenizer.decode([i], skip_special_tokens=False)
-                    for i in enc.ids[:80]
-                ],
+                "sample_tokens": decode_token_displays(
+                    self.runtime.tokenizer, enc.ids[:80]
+                ),
             }
         except Exception:
             tokenizer_info = {}

@@ -1,0 +1,691 @@
+# Zarathustra Feature Space Lab
+
+Ein kleines, lokal laufendes Labor: Ein Mini-LLM wird auf Nietzsches
+*Also sprach Zarathustra* trainiert. Danach werden die Aktivierungen pro Layer
+und pro Aktivierungstyp extrahiert, in Grid-/Voronoi-Cluster einsortiert und als
+Novelty-/Unsicherheitsmaß visualisiert.
+
+Die GUI ist eine offline laufende HTML/JS-Seite, die von einem Python-Server
+ausgeliefert wird. Formeln werden mit [Temml](https://temml.org/) direkt im
+Browser gerendert. Das Skript startet sich mit `uv` selbst neu, sodass du es
+einfach mit `python3` ausführen kannst.
+
+## Was das Tool kann
+
+- Mini-GPT mit wenigen Layern, Byte-Level-BPE und kleinem Vokabular.
+- Trainingsdaten: Zarathustra von Project Gutenberg (mit Spiegeln und lokalem
+  Fallback), inklusive bereinigter Text, Paragraph-Split und Holdout.
+- Aktivierungen pro Layer:
+  - Residualstream (Embedding + nach jedem Block)
+  - Attention-Ausgabe
+  - MLP-Ausgabe (Hidden oder Output)
+  - Next-Token-Logits
+- Grid-/Voronoi-Cluster in vier Modi:
+  - `full`: wörtliches Grid im vollen Aktivierungsraum (Default, bewusst mit
+    Warndung wegen Cluster-Explosion)
+  - `pca`: Grid auf den Top-k-PCA-Achsen
+  - `pq`: Product Quantization über Block-Codebooks
+  - `kmeans`: k-Means mit exakt `k` Clustern
+- Grid-Sweep: zeigt, wie viele Cluster bei welchem `n_bins` entstehen.
+- Per-Dimension-Statistik: min, max, mean, std, Quantile, genutzte Bin-Ranges.
+- Novelty-Metriken:
+  - Coverage der getroffenen Zelle
+  - Zell-Distanz-Perzentil
+  - kNN-Distanz-Perzentil
+  - globale Distanz-Perzentil
+  - Anteil Dimensionen außerhalb des Trainingsbereichs
+  - Composite-Score (Gewichte konfigurierbar)
+- GUI:
+  - Pipeline-Fortschritt und Logs
+  - Daten-/Tokenizer-Ansicht
+  - Loss-Kurven
+  - PCA-Scatter mit Dichte, Voronoi und Trajektorie
+  - reale 2D-Dimensionsschnitte
+  - Cluster-Belegung, Sweep-Kurve, Dimensionsstatistik
+  - Token-Inspector mit eingesetzten Zahlen und Temml-Formeln
+  - Generator: Prompt analysieren oder Token für Token vervollständigen
+  - Score-Heatmap (Tokens × Layer/Spaces) und Token-Tabelle
+
+## Schnellstart
+
+```bash
+python3 zarathustra.py
+```
+
+Beim ersten Start passiert Folgendes:
+
+1. Das Skript erkennt, dass es nicht unter `uv` läuft, und startet sich mit
+   `uv run --python 3.12` neu.
+2. `uv` installiert die Inline-Abhängigkeiten (`torch`, `numpy`, `tokenizers`)
+   in einer isolierten, gecachten Umgebung.
+3. Der Zarathustra-Text wird heruntergeladen (mehrere Gutenberg-Spiegel) oder
+   aus `data/zarathustra.txt` geladen.
+4. Das Mini-Modell wird trainiert.
+5. Aktivierungen, Statistiken, Cluster und Metriken werden berechnet.
+6. Die lokale GUI öffnet sich unter `http://127.0.0.1:8765/`.
+
+Der erste Lauf dauert je nach CPU einige Minuten; unter hoher Systemlast kann
+es deutlich länger dauern. Das Modell ist absichtlich klein; es soll den
+Feature-Space zeigen, kein perfektes Sprachmodell sein. Wenn du zuerst nur die
+Pipeline testen willst, nimm `--quick`.
+
+Schneller Smoke-Test:
+
+```bash
+python3 zarathustra.py --quick --no-browser
+```
+
+Nur Pipeline, ohne Server:
+
+```bash
+python3 zarathustra.py --no-server --quick
+```
+
+Vorhandene Artefakte laden, ohne neu zu trainieren:
+
+```bash
+python3 zarathustra.py --no-train
+```
+
+Neu trainieren:
+
+```bash
+python3 zarathustra.py --retrain
+```
+
+## Voraussetzungen
+
+- Python 3.11 oder 3.12 (das Bootstrap nutzt `uv` mit Python 3.12)
+- `uv` (https://docs.astral.sh/uv/)
+- Internet beim ersten Lauf für Abhängigkeiten und den Gutenberg-Text
+- Optional: CUDA/MPS für schnelleres Training; sonst CPU
+
+Falls `uv` fehlt:
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+Wenn du bereits eine passende Python-Umgebung hast:
+
+```bash
+ZARA_NO_BOOTSTRAP=1 python3 zarathustra.py
+```
+
+Dann müssen `torch`, `numpy` und `tokenizers` bereits installiert sein.
+
+## CLI-Optionen
+
+| Option | Bedeutung |
+|---|---|
+| `--config PFAD` | JSON-Config laden |
+| `--run-dir PFAD` | Artefaktverzeichnis (Default `runs/default`) |
+| `--host`, `--port` | Server-Adresse (Default `127.0.0.1:8765`) |
+| `--no-browser` | Browser nicht öffnen |
+| `--no-server` | Nur Pipeline ausführen |
+| `--no-train` | Nur vorhandene Artefakte laden |
+| `--retrain` | Modell neu trainieren |
+| `--refresh-data` | Text erneut herunterladen/bereinigen |
+| `--quick` | Kleiner Smoke-Test-Modus |
+| `--max-chars N` | Text auf N Zeichen begrenzen (`0` = alles) |
+| `--val-fraction F` | Holdout-Anteil, z.B. `0.08` |
+| `--split-mode M` | `contiguous`, `random` oder `none` |
+| `--steps N` | Trainingsschritte |
+| `--batch-size N` | Trainings-Batchsize |
+| `--device D` | `auto`, `cpu`, `cuda`, `mps` |
+| `--context-length N` | Kontextfenster |
+| `--d-model N` | Modellbreite |
+| `--n-layers N` | Anzahl Transformer-Blöcke |
+| `--n-heads N` | Attention-Heads |
+| `--vocab-size N` | BPE-Vokabular |
+| `--n-bins N` | Grid-Bins / Modus-Parameter |
+| `--grid-mode M` | `full`, `pca`, `pq`, `kmeans` |
+| `--spaces LISTE` | z.B. `residual,attention,mlp,logits` |
+| `--print-config` | aufgelöste Config ausgeben |
+
+Beispiel:
+
+```bash
+python3 zarathustra.py \
+  --run-dir runs/zarathustra \
+  --max-chars 0 \
+  --steps 800 \
+  --val-fraction 0.08 \
+  --grid-mode pca \
+  --n-bins 6
+```
+
+## Pipeline
+
+Die Pipeline hat diese Stages:
+
+1. **Daten**: Download, Gutenberg-Header entfernen, Paragraphen splitten,
+   Train/Val aufteilen.
+2. **Tokenizer**: Byte-Level-BPE, trainiert auf den Train-Paragraphen.
+3. **Training**: Mini-GPT mit Next-Token-Cross-Entropy, AdamW, Cosine-Schedule,
+   Early Stopping und Best-Checkpoint.
+4. **Aktivierungen**: Fensterweise Extraktion pro Layer und Space, als
+   `float16`-Memmap gespeichert.
+5. **Statistik**: per-Dimension min/max/mean/std/Quantile, PCA, globale
+   Distanzverteilung, kNN-Kalibrierung.
+6. **Cluster**: Grid/Voronoi/k-Means für jeden Space/Layer.
+7. **Metriken**: Novelty-Scores für eine Trainingsstichprobe und den Holdout.
+8. **Bereit**: GUI und Generator können geladen werden.
+
+Jeder Schritt wird im Pipeline-Tab live angezeigt. Logs stehen in
+`runs/default/pipeline.log`.
+
+## Daten und Holdout
+
+Der Text wird aus mehreren Project-Gutenberg-Spiegeln geladen, weil
+`www.gutenberg.org` zeitweise wegen Wartung nicht erreichbar sein kann. Die
+relevanten URLs stehen in `config.example.json` unter `data.urls`.
+
+- Standard-Holdout: 8% der Paragraphen, zusammenhängend am Ende des Buchs.
+- `split_mode = "random"` hält zufällige Paragraphen zurück.
+- `split_mode = "none"` trainiert alles; dann gibt es keine Holdout-Kalibrierung.
+- Der Tokenizer wird nur auf den Train-Paragraphen trainiert, damit das
+  Holdout nicht über das Vokabular beeinflusst wird.
+- Der Holdout wird nie trainiert, aber seine Aktivierungen werden mit demselben
+  Modell berechnet. Er dient als „bekannt vs. unbekannt“-Referenz.
+
+Wichtig: Bei `contiguous` ist der Holdout der Schluss des Buchs. Das ist
+absichtlich konservativ, kann aber thematisch anders sein als der Anfang.
+
+## Modell und Tokenizer
+
+Default (bewusst klein):
+
+- 2 Transformer-Blöcke
+- `d_model = 64`, 4 Heads, `d_ff = 256`
+- Kontext 64 Tokens
+- BPE-Vokabular 2048
+- Batch 16, 800 Schritte, AdamW, Cosine-Schedule
+- Dropout 0.1
+
+Das reicht, um Struktur zu lernen, aber nicht für saubere Prosa. Für bessere
+Texte erhöhe `model.d_model`, `model.n_layers`, `train.max_steps` und ggf.
+`model.context_length`. Für schnelle Experimente hilft `--quick`.
+
+Die Byte-Level-BPE kann einzelne Tokens mitten in einem UTF-8-Zeichen haben.
+Die GUI zeigt deshalb pro Token ggf. eine leere Zelle und den vollständigen
+Text separat. Die Generierung filtert Tokens so, dass die erzeugte Bytefolge
+gültiges UTF-8 ergibt.
+
+## Feature-Spaces
+
+Für jeden Layer werden standardmäßig vier Typen gespeichert:
+
+| Space | Was | Dimension |
+|---|---|---|
+| `residual` | Embedding (L0) und Residualstream nach jedem Block | `d_model` |
+| `attention` | Ausgabe des Attention-Moduls vor dem Residual-Add | `d_model` |
+| `mlp` | Hidden-Aktivierung nach GELU (oder Output) | `d_ff` bzw. `d_model` |
+| `logits` | Next-Token-Logits des letzten Blocks | `vocab_size` |
+
+Die Aktivierungen werden in überlappenden Fenstern mit relativen Positionen
+berechnet. Jeder Token wird genau einmal „besessen“; Token am Rand eines
+Fensters haben weniger Kontext. Das ist ein bewusster Kompromiss zwischen
+Genauigkeit und Rechenzeit.
+
+## Clustering
+
+### `full`: wörtliches Full-Space-Grid
+
+Der Default, weil du ihn explizit wolltest. Jede Dimension wird anhand ihrer
+Trainings-Quantile in `n_bins` Bins geteilt. Die Zelle ist das Tupel aller
+Bin-Indizes. Die Zell-ID ist ein 128-bit-Hash dieses Tupels.
+
+Das ist mathematisch ehrlich, aber in hohen Dimensionen praktisch meist
+unbrauchbar: Bei `d = 64` und `n = 4` gibt es theoretisch `4^64` Zellen. Fast
+jeder Token bekommt seine eigene Zelle. Die GUI warnt, wenn die Clusterzahl
+gegen die Tokenzahl geht.
+
+```text
+Zelle(x) = (b_1, ..., b_d)
+b_d = min(n-1, floor(n * clip((x_d - q_low,d) / (q_high,d - q_low,d), 0, 1)))
+```
+
+### `pca`: Grid auf den Top-k-PCA-Achsen
+
+Statt aller Dimensionen werden nur die ersten `clustering.pca_grid_dims`
+PCA-Achsen gebinnt. Das ist der praktische Modus für kompakte Regionen. Der
+Rest der Dimensionen fließt weiterhin in die Distanz- und Novelty-Metriken ein.
+
+### `pq`: Product Quantization
+
+Der Vektor wird in Blöcke geteilt. Pro Block wird ein Codebook mit
+`pq_codebook_size` Zentren per k-Means gelernt. Die Zelle ist die Kombination
+der Block-Codes. Das ist näher am vollen Raum als ein PCA-Grid, aber je nach
+Blockzahl und Codebook-Größe ebenfalls schnell sehr fein.
+
+### `kmeans`: exakt `k` Cluster
+
+k-Means im standardisierten vollen Raum oder in den Top-`kmeans_dims`
+PCA-Achsen. Die Clusterzahl ist exakt `kmeans_clusters`.
+
+### Voronoi und Visualisierung
+
+- Im `full`-Grid ist die Zuordnung der exakte Bin-Tupel-Hash.
+- In `pca`/`pq` ist die Zuordnung ebenfalls der exakte Zell-Code.
+- Die 2D-Darstellung zeigt die Projektion der belegten Zellzentren als
+  Voronoi-Raster (nächster Seed in der Projektion).
+- Die 2D-Voronoi-Flächen sind eine Approximation; die echten Zellgrenzen im
+  vollen Raum können anders aussehen.
+- Für exakte 2D-Schnitte gibt es den Tab „Reale Dimensionsschnitte“: dort
+  werden zwei Rohdimensionen der Aktivierung geplottet.
+
+### Grid-Sweep: n_bins wählen
+
+Der Sweep berechnet auf einer Trainingsstichprobe für
+`n_bins ∈ {2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 32}`:
+
+- Anzahl belegter Cluster
+- effektive Clusterzahl (Perplexität der Clusterverteilung)
+- Anzahl Cluster, die 90% der Tokens abdecken
+
+Damit kannst du beantworten: „Welches `n_bins` brauche ich, um ungefähr X
+Cluster zu bekommen?“ Im Full-Space-Grid sättigt die Kurve meist bei der
+Tokenzahl.
+
+## Novelty-Metriken
+
+Alle Formeln stehen auch in der GUI unter „Formeln & Methodik“ und werden mit
+Temml gerendert. Die Zahlenwerte im Token-Inspector erlauben das Nachrechnen.
+
+### Per-Dimension-Normalisierung und Bins
+
+```math
+\tilde{x}_d = \operatorname{clip}\left(
+\frac{x_d - q_{\text{low},d}}{q_{\text{high},d} - q_{\text{low},d}},
+0, 1
+\right)
+```
+
+`q_low` und `q_high` sind per Default das 0.5%- und 99.5%-Quantil der
+Trainingsdaten pro Dimension.
+
+```math
+b_d = \min\left(n-1, \left\lfloor n \tilde{x}_d \right\rfloor\right)
+```
+
+### Coverage
+
+```math
+\mathrm{cov}(x) = \mathbf{1}[c(x) \in \mathcal{C}]
+```
+
+`C` ist die Menge der im Training belegten Zellen. Coverage = 0 ist ein starkes
+OOD-Signal, aber nicht jedes OOD-Token fällt in eine leere Zelle.
+
+### Zell-Distanz-Perzentil
+
+```math
+p_{\text{cell}}(x) =
+\frac{1}{N_c}
+\sum_{i:\,c_i=c}
+\mathbf{1}\left[d(x,\mu_c) \ge d(x_i,\mu_c)\right]
+```
+
+`mu_c` ist das geometrische Zentrum der Grid-Zelle (bzw. das k-Means-Zentrum).
+Die Trainingsdistanzen werden pro Zelle gespeichert, daher ist das Perzentil
+exakt für die gespeicherten Tokens. Bei leeren Zellen wird `p_cell = 1` gesetzt.
+
+### kNN-Perzentil
+
+```math
+d_k(x) = \text{Distanz zum } k\text{-ten nächsten Punkt in } \mathcal{R}
+```
+
+```math
+p_{\text{knn}}(x) =
+\frac{1}{|\mathcal{C}|}
+\sum_{i \in \mathcal{C}}
+\mathbf{1}[d_k(x_i) \le d_k(x)]
+```
+
+`R` ist die gespeicherte kNN-Referenzstichprobe, `C` die Kalibrierungsstichprobe.
+Bei hohen Dimensionen (z.B. Logits) wird auf PCA-Koordinaten gerechnet. Die
+Größen (`ref_size`, `calib_size`, `k`, `dims`) stehen in der GUI.
+
+### Globale Distanz
+
+```math
+d_{\text{glob}}(x) = \left\lVert \frac{x - \mu}{\sigma} \right\rVert_2
+```
+
+```math
+p_{\text{glob}}(x) =
+\frac{1}{N}\sum_{i=1}^{N}
+\mathbf{1}[d_{\text{glob}}(x_i) \le d_{\text{glob}}(x)]
+```
+
+Damit siehst du, ob ein Token eher im Zentrum oder am Rand der Trainingswolke
+liegt.
+
+### Range-Fraction
+
+```math
+r(x) = \frac{1}{d}\sum_{j=1}^{d}
+\mathbf{1}[x_j < q_{\text{low},j} \;\text{oder}\; x_j > q_{\text{high},j}]
+```
+
+Das ist der Anteil der Dimensionen, die außerhalb des robusten
+Trainingsbereichs liegen.
+
+### Composite-Score
+
+```math
+S(x) =
+\frac{
+w_{\text{cov}}(1-\mathrm{cov})
++ w_{\text{cell}} p_{\text{cell}}
++ w_{\text{knn}} p_{\text{knn}}
++ w_{\text{glob}} p_{\text{glob}}
++ w_{\text{range}} r
+}{
+\sum w
+}
+```
+
+Default-Gewichte:
+
+| Komponente | Gewicht |
+|---|---:|
+| Coverage | 0.25 |
+| Zell-Distanz | 0.20 |
+| kNN | 0.25 |
+| Global | 0.15 |
+| Range | 0.15 |
+
+Fehlt eine Komponente (z.B. kNN), wird über die verfügbaren Gewichte
+renormiert. Die Gewichte sind in `metrics.weights` konfigurierbar.
+
+### Aggregation über Layer und Spaces
+
+```math
+S_{\max}(x) = \max_{\ell} S_\ell(x)
+\qquad
+S_{\text{mean}}(x) = \frac{1}{L}\sum_{\ell=1}^{L} S_\ell(x)
+```
+
+`S_max` ist der „worst layer“, `S_mean` der Durchschnitt. Die GUI zeigt beide.
+
+### Nächste-Token-Unsicherheit
+
+```math
+H(p) = -\sum_v p_v \log p_v
+\qquad
+p = \operatorname{softmax}(z/T)
+```
+
+Das ergänzt die Feature-Space-Novelty um die Unsicherheit des Modells über das
+nächste Token.
+
+## GUI
+
+### Pipeline
+
+Zeigt Stage-Fortschritt, Gesamtfortschritt, Logs, Laufzeit und Artefaktgröße.
+Hier kannst du neu starten, neu trainieren oder Daten neu laden. Die komplette
+Config ist als JSON editierbar.
+
+### Daten & Tokens
+
+Korpusstatistik, Train/Val-Balken, Tokenizer-Info, Beispiel-Tokenisierung und
+Textauszug.
+
+### Training
+
+Loss-Kurve (Train/Val), Modellparameter, Checkpoints und History-Tabelle.
+
+### Feature Space
+
+- Space/Layer wählen.
+- Cluster-Modus und `n_bins`/`K` wählen.
+- „Cluster neu berechnen“ baut Cluster + Metriken für den neuen Modus.
+- „Ansicht neu laden“ lädt nur die Darstellung.
+- Scatter:
+  - Hintergrundpunkte: Train (blau) / Val (gelb)
+  - Punkte mit Metriken: nach Wunsch nach Split, Score, Coverage, Cluster oder
+    `p_global` gefärbt
+  - Dichte-Heatmap und Voronoi-Raster
+  - Generierungs-Trajektorie, falls vorhanden
+- Layer-Übersicht: alle Spaces/Layer mit Novelty-Mittel/p90/p99 für Train und
+  Val sowie Coverage-Raten. Das ist die „pro Layer und insgesamt“-Ansicht.
+- Cluster-Karte: belegte Zellen, effektive Clusterzahl, Top-Cluster.
+- Grid-Sweep: Clusterzahl vs. `n_bins`.
+- Dimensionen: z-skalierte min/q_low/mean/q_high/max-Bereiche; ausgewählte
+  Rohdimensionen sind markiert.
+- 3D-PCA: Checkbox im Feature-Space-Tab; mit der Maus ziehen zum Drehen.
+  Voronoi und Dichte werden nur in 2D gerendert, die 3D-Ansicht zeigt die
+  ersten drei PCA-Koordinaten als Punktewolke mit Trajektorie.
+- Reale Dimensionsschnitte: zwei Rohdimensionen als Scatter.
+- Token-Inspector: klick auf einen Punkt. Zeigt Token, Cluster, Coverage,
+  alle Score-Komponenten, PCA-Koordinaten und die Formel mit eingesetzten
+  Zahlen.
+
+### Generator
+
+- Prompt eingeben.
+- „Nur analysieren“: schiebt den Prompt durch das Modell und zeigt die
+  Cluster-/Novelty-Werte der Prompt-Tokens.
+- „Vervollständigen“: generiert Token für Token (mit Temperatur, Top-k, Seed).
+- Step-Slider und Play: Token für Token abspielen.
+- Score-Heatmap: Tokens × Spaces/Layer.
+- Trajektorie: Generierungsverlauf im PCA-Raum des gewählten Space/Layers,
+  inklusive Hintergrund und Voronoi.
+- Token-Tabelle: aggregierter Score plus Details für den gewählten Space/Layer.
+- Formel-Panel: eingesetzte Zahlen für das ausgewählte Token.
+
+### Formeln & Methodik
+
+Alle Formeln, Default-Gewichte, Sampling-Hinweise und Caveats.
+
+## Konfiguration
+
+Die aufgelöste Config liegt in `runs/default/config.json`. Die GUI schreibt
+Änderungen dorthin. `config.example.json` zeigt alle Defaults.
+
+Wichtige Felder:
+
+| Feld | Bedeutung |
+|---|---|
+| `data.val_fraction` | Holdout-Anteil |
+| `data.split_mode` | `contiguous`, `random`, `none` |
+| `data.max_chars` | Text begrenzen (0 = alles) |
+| `model.context_length` | Kontextfenster |
+| `model.n_layers`, `model.d_model` | Modellgröße |
+| `train.max_steps` | Trainingsschritte |
+| `train.batch_size` | Batchsize |
+| `train.device` | `auto`, `cpu`, `cuda`, `mps` |
+| `activations.spaces` | zu extrahierende Spaces |
+| `activations.mlp_mode` | `hidden` oder `out` |
+| `activations.overlap` | Fenster-Overlap |
+| `activations.knn_k` | k für kNN |
+| `clustering.grid_mode` | `full`, `pca`, `pq`, `kmeans` |
+| `clustering.n_bins` | Bins pro Dimension |
+| `clustering.pca_grid_dims` | PCA-Dimensionen für das PCA-Grid |
+| `clustering.pq_blocks`, `pq_codebook_size` | PQ-Parameter |
+| `clustering.kmeans_clusters`, `kmeans_dims` | k-Means-Parameter |
+| `clustering.bin_low_q`, `bin_high_q` | robuste Bin-Ranges |
+| `clustering.sweep_n_bins` | Sweep-Liste |
+| `metrics.weights` | Composite-Gewichte |
+| `metrics.aggregate` | `max`, `mean`, `both` |
+
+Wenn du im GUI-Editor Modell-/Daten-/Aktivierungsfelder änderst, startet die
+Pipeline neu (und trainiert ggf. neu). Reine Cluster-/Metrik-Änderungen werden
+ohne Retraining neu berechnet.
+
+## Artefakte
+
+```text
+runs/default/
+  config.json
+  dataset.json
+  paragraphs.json
+  split.json
+  tokenizer.json
+  tokenizer_meta.json
+  tokens.npy
+  split.npy
+  special.npy
+  paragraph_ids.npy
+  train_ids.npy
+  val_ids.npy
+  token_meta.json
+  model_best.pt
+  model_last.pt
+  model_meta.json
+  training_history.json
+  activations/
+    index.json
+    residual_L0.npy
+    residual_L1.npy
+    ...
+  stats/
+    index.json
+    residual_L1.npz
+    ...
+  pca/
+    residual_L1.npy
+    ...
+  clusters/
+    residual_L1__<hash>.npz
+    residual_L1__<hash>.json
+    ...
+  metrics/
+    index.json
+    residual_L1.npz
+    overall.npz
+    ...
+  ready.json
+  pipeline.log
+```
+
+Aktivierungen werden als `float16`-Memmap gespeichert. Die Logits können bei
+großem Vokabular viel Platz brauchen; mit `activations.spaces` kannst du sie
+abwählen.
+
+## Reproduzierbarkeit
+
+- Alle Seeds stehen in der Config (`data.seed`, `train.seed`,
+  `activations.seed`, `clustering.seed`).
+- `ready.json` enthält Fingerprints für Modell, Aktivierungen, Statistik und
+  Cluster. Bei Änderungen wird automatisch neu gerechnet.
+- `config.json` wird vor jedem Lauf gespeichert.
+- Der Text-Hash steht in `dataset.json`.
+
+## Caveats und Grenzen
+
+- **Full-Space-Grid explodiert.** Das ist mathematisch korrekt, aber für
+  „Regionen“ oft unbrauchbar. Nutze `pca`, `pq` oder `kmeans`, wenn du kompakte
+  Cluster willst.
+- **Voronoi in 2D ist eine Projektion.** Die echten Zellgrenzen im vollen Raum
+  können anders aussehen.
+- **PCA-Achsen sind pro Space/Layer unterschiedlich.** Die Scatter-Plots sind
+  innerhalb eines Layers vergleichbar, nicht direkt zwischen Layern. Die
+  erklärte Varianz steht in den Achsenlabels.
+- **kNN ist eine Stichprobe.** Die Perzentile sind gegen eine gespeicherte
+  Referenzmenge kalibriert, nicht gegen alle Trainingspunkte. Die Größen stehen
+  in der GUI.
+- **Fensterkontext.** Aktivierungen werden in Fenstern mit relativen Positionen
+  berechnet. Token am Fensterrand haben weniger Kontext.
+- **Holdout-Kalibrierung.** Der Holdout ist nicht trainiert, aber seine
+  Aktivierungen kommen vom selben Modell. Er ist eine gute, aber keine perfekte
+  OOD-Referenz.
+- **Train-Metriken sind in-sample.** `p_cell` kann für Train-Tokens durch
+  Selbstinklusion hoch sein (besonders in Zellen mit nur einem Token); bei
+  kNN kann ein Train-Token in der Referenzstichprobe liegen und dann eine sehr
+  kleine Distanz haben. Für „bekannt vs. unbekannt“ sind Val- und Query-Werte
+  aussagekräftiger; vergleiche Verteilungen, nicht nur Einzelwerte.
+- **Byte-Level-BPE.** Einzelne Tokens können mitten in UTF-8-Zeichen liegen. Die
+  GUI zeigt den vollständigen Text korrekt; die Token-Zellen können leer sein.
+  Die Generierung filtert auf gültiges UTF-8.
+- **Mini-Modell.** Die erzeugte Prosa ist bei den Defaults oft schlecht. Das ist
+  erwartbar. Erhöhe Schritte/Modellgröße für bessere Texte.
+- **Score ist eine Heuristik.** Der Composite-Score ist kein kalibrierter
+  probabilistischer Unsicherheitswert. Die Einzelkomponenten und die
+  Next-Token-Entropie sind oft aussagekräftiger.
+- **Kein Produktionsmodell.** Das Tool ist zum Messen und Visualisieren von
+  Feature-Space-Regionen gedacht, nicht als Chat- oder Produktions-LLM.
+
+## Troubleshooting
+
+### `uv` fehlt
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+### Gutenberg ist down
+
+Das Skript probiert mehrere Spiegel. Falls alle scheitern, lege den Text
+manuell unter `data/zarathustra.txt` ab oder setze `data.download = false`.
+Der Text ist gemeinfrei.
+
+### Training ist zu langsam
+
+- `--quick` für einen Smoke-Test.
+- `--max-chars 50000` für einen kleineren Korpus.
+- `--steps 300` für weniger Schritte.
+- `--n-layers 1 --d-model 48 --context-length 32` für ein winziges Modell.
+- Prüfe, ob andere Prozesse die CPU auslasten.
+
+### Port belegt
+
+Der Server sucht automatisch einen freien Port in der Nähe von `--port` und
+gibt die URL im Terminal aus.
+
+### Alles zurücksetzen
+
+```bash
+rm -rf runs/default data/zarathustra.txt data/zarathustra_raw.txt
+```
+
+Beim nächsten Start wird alles neu aufgebaut.
+
+### Nur neu clustern, nicht neu trainieren
+
+Im GUI: Cluster-Modus/`n_bins` ändern und „Cluster neu berechnen“. Oder per
+Config-Editor mit Action `clusters`. Der Server erkennt, ob Modell/Daten
+betroffen sind.
+
+## Dateistruktur
+
+```text
+zarathustra.py              Self-bootstrapping uv entry point
+zarathustra_lab/
+  cli.py                    Argumente, Start
+  config.py                 Config-Dataclasses, Validierung, Fingerprints
+  data.py                   Download, Cleanup, Paragraph-Split
+  tokenizer.py              Byte-Level-BPE, Token-Sequenzen, UTF-8-Display
+  model.py                  TinyGPT
+  train.py                  Trainingsloop
+  activations.py            Aktivierungsextraktion
+  stats.py                  Dimensionstats, PCA, globale Distanz, kNN
+  clustering.py             Full/PCA/PQ/k-Means, Voronoi, Sweep
+  metrics.py                Novelty-Scores, Metrik-Artefakte
+  pipeline.py               Orchestrierung, Runtime, Generator
+  server.py                 Lokaler HTTP-Server + JSON-API
+  utils.py                  Helfer
+static/
+  index.html                GUI
+  app.js                    Canvas-Charts, Interaktion, Generator
+  style.css                 Dark Theme
+  vendor/temml.min.js       Offline-Formelrendering
+config.example.json         Alle Defaults
+README.md
+```
+
+## Textquelle
+
+Friedrich Nietzsche, *Also sprach Zarathustra. Ein Buch für Alle und Keinen*.
+Project Gutenberg eBook #7205, gemeinfrei. Das Skript nutzt mehrere
+Gutenberg-Spiegel und entfernt den Gutenberg-Header/Footer automatisch.
+
+## Lizenz
+
+Der Code in diesem Repository steht unter der MIT-Lizenz, sofern nicht anders
+angegeben. Der Zarathustra-Text ist gemeinfrei; die Project-Gutenberg-Marken
+und -Bedingungen gelten für die Textquelle.

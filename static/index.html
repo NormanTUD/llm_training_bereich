@@ -204,10 +204,25 @@
         </label>
         <label class="check"><input type="checkbox" id="showVoronoi" checked> Voronoi</label>
         <label class="check"><input type="checkbox" id="showDensity" checked> Dichte</label>
+        <label class="check"><input type="checkbox" id="view3d"> 3D PCA</label>
         <button id="btnApplyClusters" class="btn">Cluster neu berechnen</button>
         <button id="btnReloadSpace" class="btn ghost">Ansicht neu laden</button>
       </div>
       <div id="spaceWarning" class="warn-box hidden"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Layer-Übersicht</h2>
+        <span class="hint">alle Spaces/Layer: Novelty Train vs. Val · Coverage</span>
+      </div>
+      <div id="overviewSummary" class="kv"></div>
+      <div class="table-wrap" style="margin-top:10px">
+        <table id="overviewTable" class="data-table"></table>
+      </div>
+      <div class="formula-inline">
+        <div class="math" data-tex="S_{\max}(x)=\max_{\ell}S_\ell(x),\qquad S_{\text{mean}}(x)=\frac{1}{L}\sum_{\ell=1}^{L}S_\ell(x)"></div>
+      </div>
     </div>
 
     <div class="grid space-grid">

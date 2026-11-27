@@ -466,8 +466,11 @@ class Runtime:
     # ---------------------------------------------------------- config patch
     def apply_patch(self, patch: Dict[str, Any], action: str = "clusters") -> Dict[str, Any]:
         with self.lock:
+            if self.is_running():
+                raise RuntimeError("Die Pipeline laeuft bereits. Bitte warten.")
             old = self.config
             new = deep_patch(old, patch or {})
+            self.device = get_device(new.train.device)
             # Save immediately so the UI and a restart agree.
             ensure_dir(new.data.run_dir)
             new.save(Path(new.data.run_dir) / "config.json")
@@ -564,6 +567,20 @@ class Runtime:
                 files.append({"path": str(p.relative_to(run_dir)), "size": size})
                 total += size
         return {"files": files[-80:], "total_size": total, "total_size_human": format_bytes(total)}
+
+    # ----------------------------------------------------------- overview
+    def overview(self) -> Dict[str, Any]:
+        self.ensure_loaded()
+        return {
+            "overall": jsonable(self.metrics_index.get("overall", {})),
+            "specs": jsonable(self.metrics_index.get("specs", [])),
+            "weights": jsonable(self.config.metrics.weights),
+            "train_sample_size": self.metrics_index.get("train_sample_size", 0),
+            "val_sample_size": self.metrics_index.get("val_sample_size", 0),
+            "cluster_mode": self.config.clustering.grid_mode,
+            "n_bins": self.config.clustering.n_bins,
+            "config": jsonable(self.config.to_dict()),
+        }
 
     # ----------------------------------------------------------- space data
     def space_list(self) -> List[Dict[str, Any]]:

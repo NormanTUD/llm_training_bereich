@@ -709,6 +709,7 @@ async function saveConfigForm() {
     toast("Config gespeichert. Training startet erst auf Knopfdruck.");
     pollStatus();
   } catch (err) {
+    if (err.readiness) renderReadiness(err.readiness);
     showHPErrors([{ path: "", message: String(err.message || err) }]);
     toast(String(err.message || err), "error");
   }
@@ -825,10 +826,10 @@ function renderLiveFeature(st) {
   const meta = live.meta || {};
   const running = !!r.live_running;
   if ($("liveFeatureHint")) {
-    $("liveFeatureHint").textContent = live.ready
-      ? `bereit · Step ${meta.checkpoint_step ?? "?"} · ${meta.sample_tokens ?? "?"} Tokens${meta.full ? " (alle)" : " (Stichprobe)"}`
-      : running
-        ? `läuft · ${live.stage || ""}`
+    $("liveFeatureHint").textContent = running
+      ? `läuft · ${live.stage || ""}${live.ready ? " · alte Scores bleiben sichtbar" : ""}`
+      : live.ready
+        ? `bereit · Step ${meta.checkpoint_step ?? "?"} · ${meta.sample_tokens ?? "?"} Tokens${meta.full ? " (alle)" : " (Stichprobe)"}`
         : "noch nicht berechnet";
   }
   if ($("liveFeatureProgress")) {
@@ -836,7 +837,7 @@ function renderLiveFeature(st) {
   }
   if ($("liveFeatureStatus")) {
     const kv = [
-      ["Status", live.ready ? "bereit" : running ? "läuft" : "ausstehend"],
+      ["Status", running ? (live.ready ? "läuft (alte Scores sichtbar)" : "läuft") : live.ready ? "bereit" : "ausstehend"],
       ["Stage", live.stage || "–"],
       ["Meldung", live.message || "–"],
       ["Checkpoint-Step", meta.checkpoint_step ?? st.model_step ?? "–"],
@@ -1013,6 +1014,12 @@ function resetReadyViews() {
   S.liveLoadedBuild = null;
   S.liveReady = false;
   ["spaceScatter", "rawScatter", "clusterBars", "sweepChart", "dimStatsChart", "genHeatmap", "genScatter"].forEach(clearCanvas);
+  if ($("sourceBadge")) {
+    $("sourceBadge").textContent = "";
+    $("sourceBadge").className = "badge muted";
+  }
+  if ($("clusterTable")) $("clusterTable").innerHTML = "";
+  if ($("overviewTable")) $("overviewTable").innerHTML = "";
   if ($("genOutput")) $("genOutput").textContent = "Pipeline läuft — bitte warten.";
   if ($("genOverall")) $("genOverall").innerHTML = "";
   if ($("genTable")) $("genTable").innerHTML = "";
@@ -1092,6 +1099,7 @@ async function loadAllReady() {
     if (S.lastTab === "generator" && S.generation) renderGenerationCharts();
     S.loadedReady = true;
   } catch (err) {
+    if (err.readiness) renderReadiness(err.readiness);
     toast(`Laden fehlgeschlagen: ${err.message || err}`, "error");
   } finally {
     S.loadingReady = false;
@@ -1398,7 +1406,7 @@ function renderOverview() {
   const trm = o.train_max || {};
   const vam = o.val_max || {};
   const srcLabel = S.overview.source === "live"
-    ? `Live · Step ${S.overview.source_meta?.checkpoint_step ?? "?"} · ${S.overview.source_meta?.sample_tokens ?? "?"} Tokens`
+    ? `Live · Step ${S.overview.source_meta?.checkpoint_step ?? "?"} · ${S.overview.source_meta?.sample_tokens ?? "?"} Tokens${S.overview.source_meta?.full ? " · alle" : ""}`
     : "Volle Artefakte";
   $("overviewSummary").innerHTML = [
     ["Quelle", srcLabel],
@@ -1453,7 +1461,7 @@ function renderSpaceDetails() {
   const m = d.metrics || {};
   if ($("sourceBadge")) {
     $("sourceBadge").textContent = d.source === "live"
-      ? `Live · Step ${d.source_meta?.checkpoint_step ?? "?"} · ${d.source_meta?.sample_tokens ?? "?"} Tokens`
+      ? `Live · Step ${d.source_meta?.checkpoint_step ?? "?"} · ${d.source_meta?.sample_tokens ?? "?"} Tokens${d.source_meta?.full ? " · alle" : ""}`
       : "Volle Artefakte";
     $("sourceBadge").className = "badge " + (d.source === "live" ? "warn" : "ok");
   }
@@ -2522,6 +2530,12 @@ async function runGeneration(evaluateOnly) {
     if (S.lastTab === "space" && S.points) renderSpaceCharts();
   } catch (err) {
     $("genOutput").textContent = String(err.message || err);
+    if (err.readiness) {
+      renderReadiness(err.readiness);
+      if ($("genReadiness")) {
+        $("genReadiness").textContent = `${err.readiness.title || ""} ${err.readiness.actionable || ""}`.trim();
+      }
+    }
     toast(`Generierung fehlgeschlagen: ${err.message || err}`, "error");
   } finally {
     btn.disabled = false;
@@ -2563,7 +2577,7 @@ function renderGeneration() {
     ["unsichere Tokens", g.scoring_available ? o.uncertain_tokens : "–"],
     ["Scoring", g.scoring_available
       ? (g.scoring_source === "live"
-        ? `Live · Step ${g.scoring_meta?.checkpoint_step ?? "?"} · ${g.scoring_meta?.sample_tokens ?? "?"} Tokens`
+        ? `Live · Step ${g.scoring_meta?.checkpoint_step ?? "?"} · ${g.scoring_meta?.sample_tokens ?? "?"} Tokens${g.scoring_meta?.full ? " · alle" : ""}`
         : "Volle Artefakte")
       : "noch nicht verfügbar"],
     ["Prompt", g.prompt_text],

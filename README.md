@@ -35,8 +35,22 @@ einfach mit `python3` ausführen kannst.
   - globale Distanz-Perzentil
   - Anteil Dimensionen außerhalb des Trainingsbereichs
   - Composite-Score (Gewichte konfigurierbar)
+- **Kein Auto-Training:** Die App startet im Idle-Zustand; Training beginnt erst
+  über „Training starten“ oder `--train`.
+- **Hyperparameter-Formular** mit Validierung: Layer, Heads, `d_model`, `d_ff`,
+  Kontext, Training, Aktivierungen, Cluster, Metriken und Live-Parameter.
+  Ungültige Kombinationen (z. B. Heads, die `d_model` nicht teilen) werden
+  verhindert und erklärt.
+- **Live-Feature-Space:** Cluster-Zählungen und Novelty-Scores schon während des
+  Trainings, auf Stichprobe oder auf allen Daten.
+- **Modellbibliothek:** Checkpoints speichern und laden; Laden startet
+  automatisch einen Live-Feature-Space für das geladene Modell.
+- **Alle Layer auf einen Blick:** Layer-Übersicht, Cluster-Zählung pro Cluster
+  und All-Layer-Tabellen für jedes ausgewählte Token mit Cluster-ID,
+  Zellbelegung, Distanz und Score.
 - GUI:
   - Pipeline-Fortschritt und Logs
+  - actionable Readiness-Meldungen (Titel, Grund, nächste Aktion)
   - Daten-/Tokenizer-Ansicht
   - Loss-Kurven
   - PCA-Scatter mit Dichte, Voronoi und Trajektorie
@@ -52,46 +66,64 @@ einfach mit `python3` ausführen kannst.
 python3 zarathustra.py
 ```
 
-Beim ersten Start passiert Folgendes:
+Beim Start passiert Folgendes:
 
 1. Das Skript erkennt, dass es nicht unter `uv` läuft, und startet sich mit
    `uv run --python 3.12` neu.
 2. `uv` installiert die Inline-Abhängigkeiten (`torch`, `numpy`, `tokenizers`)
    in einer isolierten, gecachten Umgebung.
-3. Der Zarathustra-Text wird heruntergeladen (mehrere Gutenberg-Spiegel) oder
-   aus `data/zarathustra.txt` geladen.
-4. Das Mini-Modell wird trainiert.
-5. Aktivierungen, Statistiken, Cluster und Metriken werden berechnet.
-6. Die lokale GUI öffnet sich unter `http://127.0.0.1:8765/`.
+3. Die lokale GUI öffnet sich unter `http://127.0.0.1:8765/`.
+4. **Es wird nicht automatisch trainiert.** Die App lädt passende vorhandene
+   Artefakte oder bleibt im Idle-Zustand.
+5. Du stellst die Hyperparameter ein und klickst im Pipeline-Tab auf
+   **„Training starten“**. Erst dann beginnt das Training.
+
+Alternativ startest du das Training direkt per CLI:
+
+```bash
+python3 zarathustra.py --train
+```
 
 Der erste Lauf dauert je nach CPU einige Minuten; unter hoher Systemlast kann
 es deutlich länger dauern. Das Modell ist absichtlich klein; es soll den
 Feature-Space zeigen, kein perfektes Sprachmodell sein. Wenn du zuerst nur die
-Pipeline testen willst, nimm `--quick`.
+Pipeline testen willst, nimm `--quick --train`.
 
-Während des Trainings siehst du im Pipeline-Tab eine Live-Loss-Kurve. Bereits
-nach Step 1 wird ein Early-Checkpoint geladen; der Generator funktioniert damit
-sofort — anfangs mit unsinnigem Text, dann mit jedem besseren Checkpoint. Das
-gilt schon während das Training weiterläuft und erst recht, während
-Aktivierungen, Statistik und Cluster berechnet werden. Die Feature-Space-Scores
-kommen nach, sobald diese Schritte fertig sind.
+Während des Trainings:
+
+- Live-Loss-Kurve im Pipeline-Tab.
+- Nach Step 1 wird ein Early-Checkpoint geladen; der Generator funktioniert
+  sofort (anfangs mit Nonsens).
+- Nach jedem Checkpoint startet ein **Live-Feature-Space** auf einer
+  Token-Stichprobe. Die GUI zeigt dann schon Cluster-Zählungen und
+  Feature-Space-Scores, während das Training weiterläuft.
+- Der Button **„Auf allen Daten berechnen“** zählt die Cluster für den
+  kompletten Korpus mit dem aktuellen Checkpoint.
+- Volle Scores (alle Trainingsdaten, alle Layer) kommen automatisch nach
+  Training, Aktivierungen, Statistik, Clustern und Metriken.
 
 Schneller Smoke-Test:
 
 ```bash
-python3 zarathustra.py --quick --no-browser
+python3 zarathustra.py --quick --train --no-browser
 ```
 
 Nur Pipeline, ohne Server:
 
 ```bash
-python3 zarathustra.py --no-server --quick
+python3 zarathustra.py --no-server --quick --train
 ```
 
 Vorhandene Artefakte laden, ohne neu zu trainieren:
 
 ```bash
 python3 zarathustra.py --no-train
+```
+
+Idle starten, ohne Training (dann in der GUI „Training starten“):
+
+```bash
+python3 zarathustra.py
 ```
 
 Neu trainieren:
@@ -130,10 +162,11 @@ Dann müssen `torch`, `numpy` und `tokenizers` bereits installiert sein.
 | `--host`, `--port` | Server-Adresse (Default `127.0.0.1:8765`) |
 | `--no-browser` | Browser nicht öffnen |
 | `--no-server` | Nur Pipeline ausführen |
-| `--no-train` | Nur vorhandene Artefakte laden |
-| `--retrain` | Modell neu trainieren |
+| `--train` | Training direkt beim Start beginnen |
+| `--no-train` | Nur vorhandene Artefakte laden, nicht trainieren |
+| `--retrain` | Modell neu trainieren (impliziert `--train`) |
 | `--refresh-data` | Text erneut herunterladen/bereinigen |
-| `--quick` | Kleiner Smoke-Test-Modus |
+| `--quick` | Kleiner Smoke-Test-Modus (startet allein kein Training) |
 | `--max-chars N` | Text auf N Zeichen begrenzen (`0` = alles) |
 | `--val-fraction F` | Holdout-Anteil, z.B. `0.08` |
 | `--split-mode M` | `contiguous`, `random` oder `none` |
@@ -212,7 +245,7 @@ Default (bewusst klein):
 
 Das reicht, um Struktur zu lernen, aber nicht für saubere Prosa. Für bessere
 Texte erhöhe `model.d_model`, `model.n_layers`, `train.max_steps` und ggf.
-`model.context_length`. Für schnelle Experimente hilft `--quick`.
+`model.context_length`. Für schnelle Experimente hilft `--quick --train`.
 
 Die Byte-Level-BPE kann einzelne Tokens mitten in einem UTF-8-Zeichen haben.
 Die GUI zeigt deshalb pro Token ggf. eine leere Zelle und den vollständigen
@@ -234,6 +267,87 @@ Die Aktivierungen werden in überlappenden Fenstern mit relativen Positionen
 berechnet. Jeder Token wird genau einmal „besessen“; Token am Rand eines
 Fensters haben weniger Kontext. Das ist ein bewusster Kompromiss zwischen
 Genauigkeit und Rechenzeit.
+
+## Hyperparameter-Formular
+
+Im Pipeline-Tab gibt es ein Formular mit allen wesentlichen Hyperparametern:
+
+- Daten: Val-Anteil, Split-Modus, Max-Zeichen, Seeds
+- Tokenizer: Vokabular, Min-Frequenz
+- Modell: Layer, `d_model`, Heads, `d_ff`, Kontextlänge, Dropout, Weight Tying
+- Training: Device, Batch, Steps, Eval-Intervall, LR, Weight Decay, Warmup,
+  Grad-Clipping, Patience, Threads
+- Aktivierungen: Spaces, MLP-Modus, Overlap, kNN-Parameter, Stichproben
+- Clustering: Modus, `n_bins`, PCA/PQ/k-Means-Parameter, Bin-Quantile,
+  Sweep-Liste, Seeds
+- Metriken: alle Gewichte und Distanzräume
+- Live-Feature-Space: aktiv, Stichprobengröße, Auto-Intervall, Builds behalten
+
+Die Validierung passiert doppelt: im Browser und auf dem Server. Ungültige
+Kombinationen werden verhindert oder klar gemeldet. Insbesondere:
+
+- `n_heads` ist ein Dropdown der Teiler von `d_model`.
+- `d_ff` wird auf mindestens `d_model` begrenzt.
+- `q_low < q_high`, nicht-negative Gewichte, positive Steps/Batches usw.
+- Der Server validiert noch einmal mit derselben Logik.
+
+„Config prüfen“ validiert ohne Training. „Config speichern“ speichert nur.
+„Training starten“ speichert die Config und startet den Lauf. Die JSON-Ansicht
+bleibt als Experten-Fallback erhalten.
+
+## Live-Feature-Space
+
+Der Live-Feature-Space ist eine Mini-Pipeline auf einem zusammenhängenden
+Token-Fenster (Default: 3000 Tokens) mit dem aktuellen Checkpoint:
+
+1. Aktivierungen für alle Layer/Spaces extrahieren
+2. Per-Dimension-Statistik, PCA und kNN kalibrieren
+3. Cluster bauen und pro Cluster zählen
+4. Metriken berechnen
+
+Das läuft nach jedem Checkpoint automatisch (sofern `live.enabled`) und kann
+jederzeit manuell gestartet werden:
+
+- **„Auf Stichprobe berechnen“**: schnell, Default-Fenstergröße.
+- **„Auf allen Daten berechnen“**: alle Tokens; kann dauern, zählt aber die
+  Cluster für den kompletten Korpus.
+
+Quelle und Umfang werden in der GUI angezeigt:
+
+- `Live · Step X · N Tokens` — Live-Stichprobe oder Full-Build
+- `Volle Artefakte` — abgeschlossene Haupt-Pipeline
+
+Während der Haupt-Pipeline noch läuft, nutzt die GUI automatisch die
+Live-Scores, sobald sie verfügbar sind. Volle Scores haben Vorrang, sobald die
+Haupt-Pipeline fertig ist.
+
+## Modellbibliothek
+
+Im Pipeline-Tab können Modelle gespeichert und geladen werden:
+
+- **Speichern:** Das aktuelle Modell (letzter geladener Checkpoint) wird unter
+  `runs/<run>/checkpoints/<name>.pt` plus Metadaten-JSON gespeichert.
+- **Laden:** Das Modell wird für den Generator aktiv. Die vollen
+  Feature-Space-Artefakte gehören zu einem anderen Checkpoint und werden
+  invalidiert; die App startet automatisch einen Live-Feature-Space für das
+  geladene Modell. Für alle Daten danach „Auf allen Daten berechnen“ klicken.
+- Während des Trainings ist Laden gesperrt (sonst würde der nächste
+  Trainings-Checkpoint das geladene Modell überschreiben). Speichern geht.
+- Checkpoints mit anderem Tokenizer oder anderer Modell-Config werden mit
+  einer klaren Meldung abgelehnt.
+
+## Alle Layer anzeigen
+
+Die GUI zeigt Layer nicht nur einzeln, sondern auch gesammelt:
+
+- **Layer-Übersicht:** alle Spaces/Layer mit Train/Val-Mittel, p90, p99 und
+  Coverage.
+- **Cluster-Zählung:** die häufigsten Cluster des gewählten Space/Layers mit
+  Token-Count und Anteil.
+- **Generator → Alle Layer für das ausgewählte Token:** pro Layer/Space
+  Cluster-ID, `n_cell`, Zellanteil, Coverage, Distanz zum Zellzentrum,
+  `p_cell`, `p_global`, `p_knn`, Range und Score.
+- **Token-Inspector:** dieselbe Tabelle für Trainings-/Val-Tokens.
 
 ## Clustering
 
@@ -434,9 +548,16 @@ nächste Token.
 ### Pipeline
 
 Zeigt Stage-Fortschritt, Gesamtfortschritt, Logs, Laufzeit und Artefaktgröße.
-Während des Trainings läuft hier eine Live-Loss-Kurve mit Step, Train/Val-Loss,
-Learning Rate und Laufzeit mit. Hier kannst du neu starten, neu trainieren oder
-Daten neu laden. Die komplette Config ist als JSON editierbar.
+Das Training startet **nicht automatisch**: Du klickst „Training starten“,
+„Vorhandenes laden“ oder „Neu trainieren“. Während des Trainings läuft hier
+eine Live-Loss-Kurve mit Step, Train/Val-Loss, Learning Rate und Laufzeit mit.
+Zusätzlich gibt es:
+
+- eine **Readiness-Box** mit Titel, Erklärung und konkreter Handlungsanweisung
+- den **Live-Feature-Space**-Status mit Fortschritt und Buttons
+- die **Modellbibliothek** zum Speichern/Laden von Checkpoints
+- das **Hyperparameter-Formular** mit Validierung
+- die komplette JSON-Config als Experten-Fallback
 
 ### Daten & Tokens
 
@@ -526,6 +647,10 @@ Wichtige Felder:
 | `clustering.sweep_n_bins` | Sweep-Liste |
 | `metrics.weights` | Composite-Gewichte |
 | `metrics.aggregate` | `max`, `mean`, `both` |
+| `live.enabled` | Live-Feature-Space automatisch nach Checkpoints |
+| `live.sample_tokens` | Token-Fenster für automatische Live-Builds |
+| `live.auto_every_checkpoint` | jeder N-te Checkpoint startet einen Build |
+| `live.keep_builds` | wie viele Live-Build-Verzeichnisse behalten werden |
 
 Wenn du im GUI-Editor Modell-/Daten-/Aktivierungsfelder änderst, startet die
 Pipeline neu (und trainiert ggf. neu). Reine Cluster-/Metrik-Änderungen werden
@@ -573,6 +698,12 @@ runs/default/
     residual_L1.npz
     overall.npz
     ...
+  checkpoints/
+    <name>.pt
+    <name>.json
+  live/
+    sample_<step>_<timestamp>/
+    full_<step>_<timestamp>/
   ready.json
   pipeline.log
 ```
@@ -624,6 +755,30 @@ abwählen.
 - **Kein Produktionsmodell.** Das Tool ist zum Messen und Visualisieren von
   Feature-Space-Regionen gedacht, nicht als Chat- oder Produktions-LLM.
 
+## Status- und Fehlermeldungen
+
+Die GUI soll nie nur „nicht bereit“ sagen. Jede Readiness-Meldung hat:
+
+- **Titel:** was gerade passiert
+- **Detail:** warum es passiert und was der aktuelle Schritt bedeutet
+- **Was tun:** die konkrete nächste Aktion
+
+Beispiele:
+
+- Idle: „Noch kein Lauf gestartet“ → „Training starten“ oder „Vorhandenes laden“.
+- Training: „Live-Scores starten nach dem ersten Checkpoint“ → warten oder
+  Eval-Intervall senken.
+- Metriken: „Volle Scores sind fast fertig“ → warten oder Live-Build starten.
+- Live-Build: „Live-Feature-Space wird berechnet“ → warten; Generator
+  funktioniert bereits.
+- Geladener Checkpoint: „Live-Scores verfügbar (Step X, N Tokens)“ → Feature
+  Space/Generator nutzen oder Full-Build starten.
+- Fehler: „Pipeline-Fehler“ → Log im Pipeline-Tab lesen und Lauf neu starten.
+
+Auch API-Fehler liefern eine `readiness`-Struktur mit Titel, Detail und
+Handlungsanweisung. Die GUI zeigt diese direkt an, statt einen Traceback
+auszugeben. Unerwartete Fehler landen zusätzlich im Pipeline-Log.
+
 ## Troubleshooting
 
 ### `uv` fehlt
@@ -640,7 +795,7 @@ Der Text ist gemeinfrei.
 
 ### Training ist zu langsam
 
-- `--quick` für einen Smoke-Test.
+- `--quick --train` für einen Smoke-Test.
 - `--max-chars 50000` für einen kleineren Korpus.
 - `--steps 300` für weniger Schritte.
 - `--n-layers 1 --d-model 48 --context-length 32` für ein winziges Modell.

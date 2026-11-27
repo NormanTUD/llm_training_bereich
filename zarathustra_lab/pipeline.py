@@ -226,6 +226,7 @@ class Runtime:
         self.model_lock = threading.RLock()
         self.pipeline_thread: Optional[threading.Thread] = None
         self.ready = False
+        self.full_artifacts_valid = False
         self.model_ready = False
         self.device = get_device(config.train.device)
         self.tokenizer = None
@@ -395,30 +396,88 @@ class Runtime:
             title = "Pipeline-Fehler."
             detail = "Ein Schritt ist fehlgeschlagen; die Artefakte sind unvollständig."
             actionable = "Öffne den Pipeline-Tab und lies den Fehler im Log. Behebe die Ursache und starte den Lauf erneut."
-        elif self.live_ready and not self.ready and stage in {"training", "activations", "stats", "clusters", "metrics", "ready"}:
-            title = (
-                f"Live-Scores verfügbar (Step {self.live_meta.get('checkpoint_step')}, "
-                f"{self.live_meta.get('sample_tokens', '?')} Tokens)."
-            )
-            detail = (
-                f"Die vollen Artefakte sind noch nicht fertig (Haupt-Stage: {stage} — "
-                f"{self.state.message}). Bis dahin nutzt die App die Live-Stichprobe."
-            )
-            actionable = (
-                "Feature Space und Generator funktionieren bereits mit Live-Scores. "
-                "Für alle Trainingsdaten klicke „Live auf allen Daten berechnen“. "
-                "Volle Scores kommen automatisch nach Abschluss der Pipeline."
-            )
         elif live_running:
             title = "Live-Feature-Space wird berechnet."
             detail = (
                 f"Der Live-Build läuft gerade: {live_stage} — {live_message}. "
                 f"Die Haupt-Pipeline ist bei {stage}: {self.state.message}."
             )
+            if self.live_ready:
+                detail += (
+                    f" Die bisherigen Live-Scores von Step "
+                    f"{self.live_meta.get('checkpoint_step')} bleiben sichtbar, "
+                    "bis der neue Build fertig ist."
+                )
             actionable = (
                 "Warte auf den Live-Build. Der Generator funktioniert bereits; "
                 "Cluster-/Novelty-Scores erscheinen nach Abschluss. Wenn es zu lange dauert, "
                 "reduziere live.sample_tokens oder starte später einen Full-Build."
+            )
+        elif not self.ready and live_snap.get("error") and not live_running:
+            title = "Live-Feature-Space-Fehler."
+            detail = "Der letzte Live-Build ist fehlgeschlagen."
+            if self.live_ready:
+                detail += (
+                    f" Die bisherigen Live-Scores von Step "
+                    f"{self.live_meta.get('checkpoint_step')} bleiben sichtbar."
+                )
+            else:
+                detail += " Es gibt aktuell keine Live-Scores."
+            actionable = (
+                "Öffne das Live-Log unter runs/<run>/live/<build>/pipeline.log oder im "
+                "Pipeline-Log. Starte den Live-Build erneut, ggf. mit kleinerer "
+                "live.sample_tokens. Die Haupt-Pipeline ist davon unabhängig."
+            )
+        elif self.live_ready and not self.ready and stage in {"training", "activations", "stats", "clusters", "metrics", "ready"}:
+            is_full_live = bool(self.live_meta.get("full"))
+            scope = "alle Tokens" if is_full_live else "Stichprobe"
+            if stage == "ready":
+                title = (
+                    f"Live-Scores für geladenes Modell (Step "
+                    f"{self.live_meta.get('checkpoint_step')}, "
+                    f"{self.live_meta.get('sample_tokens', '?')} Tokens — {scope})."
+                )
+                detail = (
+                    "Die vollen Artefakte gehören zu einem anderen Checkpoint. "
+                    f"Für dieses geladene Modell gilt der Live-{'Full-Build (alle Tokens)' if is_full_live else 'Build auf der Stichprobe'}."
+                )
+                actionable = (
+                    "Feature Space und Generator funktionieren mit Live-Scores. "
+                    + (
+                        "Der Full-Build nutzt bereits alle Tokens. "
+                        if is_full_live
+                        else "Für alle Tokens klicke „Live auf allen Daten berechnen“. "
+                    )
+                    + "Für volle Artefakte starte ein neues Training mit dieser Config."
+                )
+            else:
+                title = (
+                    f"Live-Scores verfügbar — {scope} (Step {self.live_meta.get('checkpoint_step')}, "
+                    f"{self.live_meta.get('sample_tokens', '?')} Tokens)."
+                )
+                detail = (
+                    f"Die vollen Artefakte sind noch nicht fertig (Haupt-Stage: {stage} — "
+                    f"{self.state.message}). Bis dahin nutzt die App den "
+                    f"Live-{'Full-Build (alle Tokens)' if is_full_live else 'Build auf der Stichprobe'}."
+                )
+                actionable = (
+                    "Feature Space und Generator funktionieren bereits mit Live-Scores. "
+                    + (
+                        "Der Full-Build nutzt bereits alle Tokens. "
+                        if is_full_live
+                        else "Für alle Trainingsdaten klicke „Live auf allen Daten berechnen“. "
+                    )
+                    + "Volle Scores kommen automatisch nach Abschluss der Pipeline."
+                )
+        elif stage == "ready" and not self.ready and not self.live_ready and not live_running:
+            title = "Config gespeichert, aber keine gültigen Artefakte."
+            detail = (
+                "Die aktuelle Config passt nicht zu den vorhandenen Artefakten, "
+                "oder die vollen Artefakte wurden invalidiert."
+            )
+            actionable = (
+                "Starte „Training starten“ oder lade ein passendes Modell. "
+                "Für reine Cluster-/Metrik-Änderungen nutze „Cluster neu berechnen“."
             )
         elif stage == "training":
             title = "Training läuft, Live-Scores starten nach dem ersten Checkpoint."
@@ -444,6 +503,7 @@ class Runtime:
             "model_ready": self.model_ready,
             "live_ready": self.live_ready,
             "live_running": live_running,
+            "live_error": bool(live_snap.get("error")),
             "live_stage": live_stage,
             "live_message": live_message,
             "live_tokens": self.live_meta.get("sample_tokens"),
@@ -551,6 +611,7 @@ class Runtime:
                 return "running"
         if self._can_load_ready():
             try:
+                self.full_artifacts_valid = True
                 self.state.set_stage("ready", "Lade vorhandene Artefakte ...", 1.0)
                 self.ensure_loaded()
                 self.state.finish("Bereit (Artefakte geladen).")
@@ -558,6 +619,7 @@ class Runtime:
             except Exception as exc:  # noqa: BLE001
                 self.state.log(f"Laden fehlgeschlagen: {exc}")
         self.ready = False
+        self.full_artifacts_valid = False
         self.model_ready = self.model is not None
         self.state.stage = "idle"
         self.state.stage_progress = 0.0
@@ -574,6 +636,7 @@ class Runtime:
                 return "running"
         if not retrain and not refresh_data and self._can_load_ready():
             try:
+                self.full_artifacts_valid = True
                 self.state.set_stage("ready", "Lade vorhandene Artefakte ...", 1.0)
                 self.ensure_loaded()
                 self.state.finish("Bereit (Artefakte geladen).")
@@ -610,6 +673,7 @@ class Runtime:
             if self.is_running():
                 return False
             self.ready = False
+            self.full_artifacts_valid = False
             self.model_ready = False
             try:
                 (self.run_dir / "ready.json").unlink()
@@ -757,6 +821,7 @@ class Runtime:
                     "config": cfg.to_dict(),
                 },
             )
+            self.full_artifacts_valid = True
             self.ensure_loaded(force=True)
             self.state.finish("Bereit.")
             self.state.log("Pipeline abgeschlossen.")
@@ -850,7 +915,7 @@ class Runtime:
                     )
                 if self.state.live_history:
                     self.state.extra.update(self.state.live_history[-1])
-            self.ready = self._can_load_ready()
+            self.ready = self.full_artifacts_valid and self._can_load_ready()
             if force and not self.ready:
                 raise RuntimeError(
                     "Die Pipeline-Artefakte sind nach dem Lauf nicht vollstaendig "
@@ -1026,6 +1091,7 @@ class Runtime:
             self.live_meta = {}
             self.live_ready = False
         self.ready = False
+        self.full_artifacts_valid = False
         self.scorer = None
         self.cluster_models = {}
         self.state.stage = "ready"
@@ -1071,11 +1137,14 @@ class Runtime:
             stats_changed = stats_fingerprint(new) != stats_fingerprint(old)
 
             if action == "save":
+                self.full_artifacts_valid = self.full_artifacts_valid and self._can_load_ready()
+                self.ready = bool(self.full_artifacts_valid and self.scorer is not None)
                 self.state.log("Config gespeichert (ohne Lauf).")
                 return {"action": "save", "started": False}
 
             if action in {"train", "retrain", "refresh"}:
                 self.ready = False
+                self.full_artifacts_valid = False
                 self.model_ready = False
                 self.scorer = None
                 self.cluster_models = {}
@@ -1094,6 +1163,7 @@ class Runtime:
 
             # Only clustering/metrics changed.
             self.ready = False
+            self.full_artifacts_valid = False
             self.scorer = None
             self.cluster_models = {}
             self.state.started_at = time.time()
@@ -1140,6 +1210,7 @@ class Runtime:
                     "config": cfg.to_dict(),
                 },
             )
+            self.full_artifacts_valid = True
             self.ensure_loaded(force=True)
             self.state.finish("Cluster und Metriken aktualisiert.")
             self.state.log("Recluster abgeschlossen.")

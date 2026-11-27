@@ -69,11 +69,12 @@ es deutlich länger dauern. Das Modell ist absichtlich klein; es soll den
 Feature-Space zeigen, kein perfektes Sprachmodell sein. Wenn du zuerst nur die
 Pipeline testen willst, nimm `--quick`.
 
-Während des Trainings siehst du im Pipeline-Tab eine Live-Loss-Kurve. Sobald
-der erste Eval-Checkpoint geladen ist, funktioniert der Generator bereits —
-schon während das Training weiterläuft und erst recht, während Aktivierungen,
-Statistik und Cluster berechnet werden. Die Feature-Space-Scores kommen nach,
-sobald diese Schritte fertig sind.
+Während des Trainings siehst du im Pipeline-Tab eine Live-Loss-Kurve. Bereits
+nach Step 1 wird ein Early-Checkpoint geladen; der Generator funktioniert damit
+sofort — anfangs mit unsinnigem Text, dann mit jedem besseren Checkpoint. Das
+gilt schon während das Training weiterläuft und erst recht, während
+Aktivierungen, Statistik und Cluster berechnet werden. Die Feature-Space-Scores
+kommen nach, sobald diese Schritte fertig sind.
 
 Schneller Smoke-Test:
 
@@ -478,12 +479,12 @@ Loss-Kurve (Train/Val), Modellparameter, Checkpoints und History-Tabelle.
 - „Nur analysieren“: schiebt den Prompt durch das Modell und zeigt die
   Cluster-/Novelty-Werte der Prompt-Tokens.
 - „Vervollständigen“: generiert Token für Token (mit Temperatur, Top-k, Seed).
-- Der Generator wird nutzbar, sobald der erste Eval-Checkpoint geladen ist —
-  ggf. schon während das Training weiterläuft, und erst recht, während
-  Aktivierungen, Statistik und Cluster noch berechnet werden. In dieser Phase
-  gibt es schon Text und Next-Token-Entropie; die Feature-Space-Scores werden
-  nachgereicht. Vor dem ersten Checkpoint erscheint eine klare Wartemeldung
-  statt eines Tracebacks.
+- Der Generator wird nach dem Early-Checkpoint (Step 1) nutzbar und ab dann
+  mit jedem besseren Eval-Checkpoint aktualisiert — ggf. schon während das
+  Training weiterläuft, und erst recht, während Aktivierungen, Statistik und
+  Cluster noch berechnet werden. In dieser Phase gibt es schon Text und
+  Next-Token-Entropie; die Feature-Space-Scores werden nachgereicht. Vor dem
+  ersten Checkpoint erscheint eine klare Wartemeldung statt eines Tracebacks.
 - Step-Slider und Play: Token für Token abspielen.
 - Score-Heatmap: Tokens × Spaces/Layer.
 - Trajektorie: Generierungsverlauf im PCA-Raum des gewählten Space/Layers,

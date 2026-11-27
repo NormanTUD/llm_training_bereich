@@ -149,6 +149,20 @@ def train_model(
         loss_value = float(loss.detach().cpu())
         running_loss.append(loss_value)
         elapsed = time.time() - start_time
+        if step == 1:
+            save_model(
+                run_dir / "model_last.pt",
+                model,
+                step,
+                None,
+                extra={"early_checkpoint": True},
+            )
+            if on_checkpoint is not None:
+                try:
+                    on_checkpoint(run_dir / "model_last.pt", step, None)
+                except Exception as exc:  # noqa: BLE001
+                    _log(state, f"Early-Checkpoint-Callback fehlgeschlagen: {exc}")
+            _log(state, "Early-Checkpoint nach Step 1 gespeichert: Generator ist ab jetzt nutzbar.")
         if step % cfg.log_interval == 0 or step == 1:
             avg = float(np.mean(running_loss[-cfg.log_interval :]))
             _log(

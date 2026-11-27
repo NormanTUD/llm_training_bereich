@@ -41,11 +41,13 @@
         <div class="card-head">
           <h2>Pipeline</h2>
           <div class="row gap">
-            <button id="btnStart" class="btn">Start / Laden</button>
+            <button id="btnTrain" class="btn primary">Training starten</button>
+            <button id="btnLoad" class="btn ghost">Vorhandenes laden</button>
             <button id="btnRetrain" class="btn danger">Neu trainieren</button>
-            <button id="btnRefreshData" class="btn ghost">Daten neu laden</button>
+            <button id="btnRefreshData" class="btn ghost">Daten laden &amp; trainieren</button>
           </div>
         </div>
+        <div id="readinessBox" class="warn-box hidden"></div>
         <div class="progress-wrap">
           <div class="progress-label">
             <span>Gesamt</span>
@@ -81,6 +83,58 @@
       <div id="liveMetrics" class="kv"></div>
       <div class="formula-inline">
         <div class="math" data-tex="\mathcal{L}_{\text{batch}} = -\frac{1}{T}\sum_{t=1}^{T}\log p_\theta(x_t\mid x_{&lt;t})"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Live-Feature-Space</h2>
+        <span class="hint" id="liveFeatureHint"></span>
+      </div>
+      <div class="progress"><div id="liveFeatureProgress" class="progress-fill"></div></div>
+      <div id="liveFeatureStatus" class="kv" style="margin-top:10px"></div>
+      <div class="row gap" style="margin-top:10px">
+        <button id="btnLiveSample" class="btn">Auf Stichprobe berechnen</button>
+        <button id="btnLiveFull" class="btn">Auf allen Daten berechnen</button>
+      </div>
+      <p class="hint">
+        Der Live-Feature-Space nutzt den aktuellen Checkpoint und ein zusammenhängendes
+        Token-Fenster. „Auf allen Daten“ zählt die Cluster für den kompletten Korpus
+        (kann dauern). Automatische Builds laufen nach jedem Checkpoint, sofern
+        <code>live.enabled</code> aktiv ist.
+      </p>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Modelle</h2>
+        <span class="hint">Checkpoints speichern und laden</span>
+      </div>
+      <div class="controls compact">
+        <label>Name <input id="ckptName" type="text" value="interessantes_modell"></label>
+        <button id="btnSaveCheckpoint" class="btn">Aktuelles Modell speichern</button>
+      </div>
+      <div id="ckptStatus" class="hint"></div>
+      <div class="table-wrap" style="margin-top:10px">
+        <table id="checkpointTable" class="data-table"></table>
+      </div>
+      <p class="hint">
+        Beim Laden wird das Modell für den Generator aktiv. Die vollen Feature-Space-Artefakte
+        gelten dann nicht mehr; die App startet automatisch einen Live-Feature-Space für das
+        geladene Modell. Während des Trainings ist Laden gesperrt, Speichern geht.
+      </p>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Hyperparameter</h2>
+        <span class="hint">Werte werden geprüft; ungültige Kombinationen werden verhindert</span>
+      </div>
+      <div id="hpForm" class="hp-form"></div>
+      <div id="hpErrors" class="error-box hidden"></div>
+      <div class="row gap" style="margin-top:10px">
+        <button id="btnValidateConfig" class="btn ghost">Config prüfen</button>
+        <button id="btnApplyConfig" class="btn">Config speichern</button>
       </div>
     </div>
 
@@ -251,7 +305,10 @@
       </div>
 
       <div class="card side-card">
-        <h2>Cluster</h2>
+        <div class="card-head">
+          <h2>Cluster</h2>
+          <span id="sourceBadge" class="badge muted"></span>
+        </div>
         <div id="clusterSummary" class="kv"></div>
         <canvas id="clusterBars" class="chart small"></canvas>
         <p class="hint">
@@ -303,6 +360,16 @@
         <div id="tokenInspector" class="inspector">
           <p class="hint">Klicke einen Punkt im Scatter oder ein Token im Generator.</p>
         </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Cluster-Zählung pro Cluster</h2>
+        <span class="hint" id="clusterTableHint"></span>
+      </div>
+      <div class="table-wrap">
+        <table id="clusterTable" class="data-table"></table>
       </div>
     </div>
 
@@ -392,6 +459,16 @@
         <span class="hint" id="genFormulaHint"></span>
       </div>
       <div id="genFormula" class="formula-detail"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Alle Layer für das ausgewählte Token</h2>
+        <span class="hint">Cluster-ID, Distanz, Zellbelegung und Score pro Layer/Space</span>
+      </div>
+      <div class="table-wrap">
+        <table id="genAllLayers" class="data-table"></table>
+      </div>
     </div>
   </section>
 

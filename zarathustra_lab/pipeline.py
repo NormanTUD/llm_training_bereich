@@ -972,6 +972,11 @@ class Runtime:
         return {"ok": True, "checkpoint": sidecar, "checkpoints": self.list_checkpoints()}
 
     def load_checkpoint(self, name: str) -> Dict[str, Any]:
+        if self.is_running():
+            raise RuntimeError(
+                "Training läuft gerade. Warte auf das Ende, bevor du einen Checkpoint lädst — "
+                "sonst würde der nächste Trainings-Checkpoint das geladene Modell überschreiben."
+            )
         name = str(name or "")
         candidates: Dict[str, Path] = {
             "model_best": self.run_dir / "model_best.pt",
@@ -1042,6 +1047,11 @@ class Runtime:
             "status": self.status(),
         }
 
+    def validate_config(self, patch: Dict[str, Any]) -> Dict[str, Any]:
+        new = deep_patch(self.config, patch or {})
+        new.validate()
+        return {"ok": True, "config": jsonable(new.to_dict())}
+
     def apply_patch(self, patch: Dict[str, Any], action: str = "clusters") -> Dict[str, Any]:
         with self.lock:
             if self.is_running():
@@ -1063,6 +1073,17 @@ class Runtime:
             if action == "save":
                 self.state.log("Config gespeichert (ohne Lauf).")
                 return {"action": "save", "started": False}
+
+            if action in {"train", "retrain", "refresh"}:
+                self.ready = False
+                self.model_ready = False
+                self.scorer = None
+                self.cluster_models = {}
+                self.start_pipeline(
+                    retrain=action == "retrain",
+                    refresh_data=action == "refresh",
+                )
+                return {"action": action, "started": True}
 
             if action == "retrain" or model_changed or activation_changed or stats_changed:
                 self.ready = False

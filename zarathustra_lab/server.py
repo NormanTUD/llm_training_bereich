@@ -188,6 +188,10 @@ class AppHandler(BaseHTTPRequestHandler):
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path
             body = self._read_json_body()
+            if path == "/api/config/validate":
+                result = self.runtime.validate_config(body.get("patch", {}))
+                self._send_json(result)
+                return
             if path == "/api/config":
                 patch = body.get("patch", {})
                 action = body.get("action", "clusters")
@@ -247,6 +251,8 @@ class AppHandler(BaseHTTPRequestHandler):
                 {"error": str(exc), "readiness": self.runtime.readiness()},
                 status=503,
             )
+        except ValueError as exc:
+            self._send_error_json(str(exc), status=400)
         except Exception:
             self._send_error_json(traceback.format_exc(), status=500)
 

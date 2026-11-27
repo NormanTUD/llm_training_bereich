@@ -5,6 +5,12 @@ const S = {
   dataset: null,
   training: null,
   overview: null,
+  draftConfig: null,
+  hpErrors: [],
+  checkpoints: [],
+  liveLoadedBuild: null,
+  liveReady: false,
+  lastModelStep: null,
   space: null,
   points: null,
   rawPoints: null,
@@ -168,7 +174,12 @@ async function api(path, opts = {}) {
   } catch (err) {
     throw new Error(text || `HTTP ${res.status}`);
   }
-  if (!res.ok) throw new Error(data?.error || text || `HTTP ${res.status}`);
+  if (!res.ok) {
+    const err = new Error(data?.error || text || `HTTP ${res.status}`);
+    err.status = res.status;
+    err.readiness = data?.readiness || null;
+    throw err;
+  }
   return data;
 }
 
@@ -193,9 +204,15 @@ function initTabs() {
 }
 
 function initControls() {
-  $("btnStart").addEventListener("click", () => startAction("load"));
-  $("btnRetrain").addEventListener("click", () => startAction("retrain"));
-  $("btnRefreshData").addEventListener("click", () => startAction("refresh"));
+  $("btnTrain").addEventListener("click", () => applyDraftAndStart("train"));
+  $("btnLoad").addEventListener("click", () => startAction("load"));
+  $("btnRetrain").addEventListener("click", () => applyDraftAndStart("retrain"));
+  $("btnRefreshData").addEventListener("click", () => applyDraftAndStart("refresh"));
+  $("btnLiveSample").addEventListener("click", () => triggerLiveBuild(false));
+  $("btnLiveFull").addEventListener("click", () => triggerLiveBuild(true));
+  $("btnSaveCheckpoint").addEventListener("click", saveCheckpoint);
+  $("btnValidateConfig").addEventListener("click", validateConfigForm);
+  $("btnApplyConfig").addEventListener("click", saveConfigForm);
   $("btnSaveConfig").addEventListener("click", () => saveConfig("clusters"));
   $("btnRetrainConfig").addEventListener("click", () => saveConfig("retrain"));
   $("configEditor").addEventListener("input", () => {
@@ -263,6 +280,564 @@ function initControls() {
     if (S.lastTab === "generator" && S.generation) renderGenerationCharts();
     if (S.lastTab === "training" && S.training) renderTraining();
   }, 140));
+}
+
+
+function deepClone(obj) {
+  return JSON.parse(JSON.stringify(obj));
+}
+
+function getPath(obj, path) {
+  return path.split(".").reduce((cur, key) => (cur == null ? undefined : cur[key]), obj);
+}
+
+function setPath(obj, path, value) {
+  const parts = path.split(".");
+  let cur = obj;
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (cur[parts[i]] == null || typeof cur[parts[i]] !== "object") cur[parts[i]] = {};
+    cur = cur[parts[i]];
+  }
+  cur[parts[parts.length - 1]] = value;
+}
+
+function divisorsOf(n) {
+  n = Math.max(1, Math.round(Number(n) || 1));
+  const out = [];
+  for (let i = 1; i <= n; i++) {
+    if (n % i === 0) out.push(i);
+  }
+  return out;
+}
+
+const HP_SCHEMA = [
+  {
+    section: "Daten",
+    fields: [
+      { path: "data.val_fraction", label: "Val-Anteil", type: "float", min: 0, max: 0.95, step: 0.01, help: "0.08 = 8% Holdout" },
+      { path: "data.split_mode", label: "Split-Modus", type: "select", options: ["contiguous", "random", "none"] },
+      { path: "data.max_chars", label: "Max. Zeichen (0=alle)", type: "int", min: 0, step: 1000 },
+      { path: "data.min_paragraph_chars", label: "Min. Paragraph-Zeichen", type: "int", min: 1 },
+    ],
+  },
+  {
+    section: "Tokenizer",
+    fields: [
+      { path: "tokenizer.vocab_size", label: "BPE-Vokabular", type: "int", min: 128, step: 128 },
+      { path: "tokenizer.min_frequency", label: "Min. Frequenz", type: "int", min: 1 },
+    ],
+  },
+  {
+    section: "Modell",
+    fields: [
+      { path: "model.context_length", label: "Kontextlänge", type: "int", min: 8 },
+      { path: "model.n_layers", label: "Layer", type: "int", min: 1, max: 64 },
+      { path: "model.d_model", label: "d_model (Dims)", type: "int", min: 8, step: 8, help: "Breite des Residualstreams" },
+      { path: "model.n_heads", label: "Heads", type: "divisors", help: "muss d_model teilen" },
+      { path: "model.d_ff", label: "d_ff (MLP)", type: "int", min: 8, step: 8, help: "mindestens d_model" },
+      { path: "model.dropout", label: "Dropout", type: "float", min: 0, max: 0.95, step: 0.01 },
+      { path: "model.tie_weights", label: "Weight Tying", type: "bool" },
+    ],
+  },
+  {
+    section: "Training",
+    fields: [
+      { path: "train.device", label: "Device", type: "select", options: ["auto", "cpu", "cuda", "mps"] },
+      { path: "train.batch_size", label: "Batchsize", type: "int", min: 1 },
+      { path: "train.max_steps", label: "Max. Steps", type: "int", min: 1 },
+      { path: "train.eval_interval", label: "Eval-Intervall", type: "int", min: 1, help: "Checkpoint-Intervall" },
+      { path: "train.eval_batches", label: "Eval-Batches", type: "int", min: 1 },
+      { path: "train.learning_rate", label: "Learning Rate", type: "float", min: 0.000001, step: 0.00001 },
+      { path: "train.weight_decay", label: "Weight Decay", type: "float", min: 0, step: 0.001 },
+      { path: "train.warmup_steps", label: "Warmup", type: "int", min: 0 },
+      { path: "train.grad_clip", label: "Grad Clip", type: "float", min: 0, step: 0.1 },
+      { path: "train.patience", label: "Patience", type: "int", min: 0 },
+      { path: "train.num_threads", label: "CPU-Threads", type: "int", min: 1 },
+    ],
+  },
+  {
+    section: "Aktivierungen",
+    fields: [
+      { path: "activations.overlap", label: "Fenster-Overlap", type: "float", min: 0, max: 0.95, step: 0.05 },
+      { path: "activations.mlp_mode", label: "MLP-Modus", type: "select", options: ["hidden", "out"] },
+      { path: "activations.storage_dtype", label: "Storage", type: "select", options: ["float16", "float32"] },
+      { path: "activations.knn_k", label: "kNN k", type: "int", min: 1 },
+      { path: "activations.knn_ref_size", label: "kNN Referenz", type: "int", min: 32 },
+      { path: "activations.knn_calib_size", label: "kNN Kalibrierung", type: "int", min: 16 },
+      { path: "activations.metric_sample", label: "Metrik-Stichprobe", type: "int", min: 64 },
+      { path: "activations.stats_sample", label: "Stats-Stichprobe", type: "int", min: 64 },
+      { path: "activations.pca_store_dims", label: "PCA-Dims", type: "int", min: 2 },
+    ],
+  },
+  {
+    section: "Clustering",
+    fields: [
+      { path: "clustering.grid_mode", label: "Grid-Modus", type: "select", options: ["full", "pca", "pq", "kmeans"] },
+      { path: "clustering.n_bins", label: "n_bins", type: "int", min: 2 },
+      { path: "clustering.pca_grid_dims", label: "PCA-Grid-Dims", type: "int", min: 2 },
+      { path: "clustering.pq_blocks", label: "PQ-Blöcke", type: "int", min: 1 },
+      { path: "clustering.pq_codebook_size", label: "PQ-Codebook", type: "int", min: 2 },
+      { path: "clustering.kmeans_clusters", label: "k-Means k", type: "int", min: 2 },
+      { path: "clustering.kmeans_dims", label: "k-Means Dims", type: "int", min: 0 },
+      { path: "clustering.kmeans_iterations", label: "k-Means Iterationen", type: "int", min: 1 },
+      { path: "clustering.kmeans_sample", label: "k-Means Stichprobe", type: "int", min: 64 },
+      { path: "clustering.bin_low_q", label: "Bin q_low (%)", type: "float", min: 0, max: 100, step: 0.1 },
+      { path: "clustering.bin_high_q", label: "Bin q_high (%)", type: "float", min: 0, max: 100, step: 0.1 },
+      { path: "clustering.sweep_sample", label: "Sweep-Stichprobe", type: "int", min: 64 },
+      { path: "clustering.viz_bins", label: "Viz-Bins", type: "int", min: 2 },
+      { path: "clustering.viz_dims", label: "Viz-Dims", type: "select", options: [2, 3] },
+    ],
+  },
+  {
+    section: "Metriken",
+    fields: [
+      { path: "metrics.weights.coverage", label: "Gewicht Coverage", type: "float", min: 0, step: 0.05 },
+      { path: "metrics.weights.cell", label: "Gewicht Zell-Distanz", type: "float", min: 0, step: 0.05 },
+      { path: "metrics.weights.knn", label: "Gewicht kNN", type: "float", min: 0, step: 0.05 },
+      { path: "metrics.weights.global", label: "Gewicht global", type: "float", min: 0, step: 0.05 },
+      { path: "metrics.weights.range", label: "Gewicht Range", type: "float", min: 0, step: 0.05 },
+      { path: "metrics.aggregate", label: "Aggregation", type: "select", options: ["max", "mean", "both"] },
+      { path: "metrics.cell_distance_space", label: "Zell-Distanzraum", type: "select", options: ["auto", "full", "pca"] },
+      { path: "metrics.knn_distance_space", label: "kNN-Distanzraum", type: "select", options: ["auto", "full", "pca"] },
+    ],
+  },
+  {
+    section: "Live-Feature-Space",
+    fields: [
+      { path: "live.enabled", label: "Live aktiv", type: "bool" },
+      { path: "live.sample_tokens", label: "Live-Stichprobe", type: "int", min: 64, help: "zusammenhängendes Token-Fenster" },
+      { path: "live.auto_every_checkpoint", label: "Auto alle N Checkpoints", type: "int", min: 1 },
+      { path: "live.keep_builds", label: "Builds behalten", type: "int", min: 1 },
+      { path: "live.include_val", label: "Val einbeziehen", type: "bool" },
+    ],
+  },
+];
+
+function renderHPForm() {
+  const form = $("hpForm");
+  if (!form) return;
+  const cfg = S.draftConfig || S.config;
+  if (!cfg) return;
+  form.innerHTML = "";
+  HP_SCHEMA.forEach((section) => {
+    const sec = document.createElement("div");
+    sec.className = "hp-section";
+    const h = document.createElement("h3");
+    h.textContent = section.section;
+    sec.appendChild(h);
+    const grid = document.createElement("div");
+    grid.className = "hp-grid";
+    section.fields.forEach((f) => {
+      const wrap = document.createElement("div");
+      wrap.className = "hp-field";
+      wrap.dataset.path = f.path;
+      const lab = document.createElement("label");
+      lab.textContent = f.label;
+      wrap.appendChild(lab);
+      const cur = getPath(cfg, f.path);
+      let input;
+      if (f.type === "bool") {
+        input = document.createElement("input");
+        input.type = "checkbox";
+        input.checked = !!cur;
+      } else if (f.type === "select") {
+        input = document.createElement("select");
+        f.options.forEach((opt) => {
+          const o = document.createElement("option");
+          o.value = String(opt);
+          o.textContent = String(opt);
+          input.appendChild(o);
+        });
+        input.value = String(cur);
+      } else if (f.type === "divisors") {
+        input = document.createElement("select");
+        const dm = Number(getPath(cfg, "model.d_model")) || 64;
+        divisorsOf(dm).forEach((d) => {
+          const o = document.createElement("option");
+          o.value = String(d);
+          o.textContent = String(d);
+          input.appendChild(o);
+        });
+        if (!Array.from(input.options).some((o) => o.value === String(cur))) {
+          const o = document.createElement("option");
+          o.value = String(cur);
+          o.textContent = String(cur);
+          input.appendChild(o);
+        }
+        input.value = String(cur);
+      } else {
+        input = document.createElement("input");
+        input.type = "number";
+        if (f.min !== undefined) input.min = f.min;
+        if (f.max !== undefined) input.max = f.max;
+        if (f.step !== undefined) input.step = f.step;
+        input.value = cur ?? "";
+      }
+      input.dataset.path = f.path;
+      input.dataset.type = f.type;
+      const apply = () => {
+        let val;
+        if (f.type === "bool") val = input.checked;
+        else if (f.type === "int") val = parseInt(input.value, 10);
+        else if (f.type === "float") val = parseFloat(input.value);
+        else if (f.type === "select" && f.options.length && typeof f.options[0] === "number") val = Number(input.value);
+        else val = input.value;
+        if (typeof val === "number" && Number.isNaN(val)) val = 0;
+        setPath(cfg, f.path, val);
+        if (f.path === "model.d_model") {
+          const dm = Math.max(1, Number(val) || 1);
+          const heads = Number(getPath(cfg, "model.n_heads")) || 1;
+          const divs = divisorsOf(dm);
+          if (!divs.includes(heads)) setPath(cfg, "model.n_heads", divs[divs.length - 1] || 1);
+          if (Number(getPath(cfg, "model.d_ff")) < dm) setPath(cfg, "model.d_ff", dm);
+        }
+        S.configDirty = true;
+        updateJSONEditorFromDraft();
+        S.hpErrors = validateDraft();
+        showHPErrors(S.hpErrors);
+        if (f.path === "model.d_model") renderHPForm();
+      };
+      input.addEventListener("change", apply);
+      wrap.appendChild(input);
+      if (f.help) {
+        const help = document.createElement("span");
+        help.className = "hp-help";
+        help.textContent = f.help;
+        wrap.appendChild(help);
+      }
+      grid.appendChild(wrap);
+    });
+    sec.appendChild(grid);
+    if (section.section === "Aktivierungen") {
+      const checks = document.createElement("div");
+      checks.className = "hp-checks";
+      ["residual", "attention", "mlp", "logits"].forEach((space) => {
+        const lab = document.createElement("label");
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = (cfg.activations.spaces || []).includes(space);
+        cb.addEventListener("change", () => {
+          const set = new Set(cfg.activations.spaces || []);
+          if (cb.checked) set.add(space);
+          else set.delete(space);
+          cfg.activations.spaces = Array.from(set);
+          S.configDirty = true;
+          updateJSONEditorFromDraft();
+          S.hpErrors = validateDraft();
+          showHPErrors(S.hpErrors);
+        });
+        lab.appendChild(cb);
+        lab.appendChild(document.createTextNode(" " + space));
+        checks.appendChild(lab);
+      });
+      sec.appendChild(checks);
+    }
+    form.appendChild(sec);
+  });
+  showHPErrors(S.hpErrors || []);
+}
+
+function validateDraft() {
+  const cfg = S.draftConfig || S.config;
+  if (!cfg) return [];
+  const errors = [];
+  const req = (cond, path, message) => {
+    if (!cond) errors.push({ path, message });
+  };
+  const num = (path) => Number(getPath(cfg, path));
+  req(num("data.val_fraction") >= 0 && num("data.val_fraction") < 1, "data.val_fraction", "Val-Anteil muss in [0, 1) liegen.");
+  req(num("tokenizer.vocab_size") >= 128, "tokenizer.vocab_size", "Vokabular muss >= 128 sein.");
+  req(num("model.context_length") >= 8, "model.context_length", "Kontextlänge muss >= 8 sein.");
+  req(num("model.n_layers") >= 1, "model.n_layers", "Mindestens 1 Layer.");
+  req(num("model.d_model") >= 8, "model.d_model", "d_model muss >= 8 sein.");
+  req(num("model.n_heads") >= 1, "model.n_heads", "Mindestens 1 Head.");
+  req(num("model.d_model") % num("model.n_heads") === 0, "model.n_heads", "Heads müssen d_model ohne Rest teilen.");
+  req(num("model.d_ff") >= num("model.d_model"), "model.d_ff", "d_ff muss >= d_model sein.");
+  req(num("train.batch_size") >= 1, "train.batch_size", "Batchsize muss >= 1 sein.");
+  req(num("train.max_steps") >= 1, "train.max_steps", "Max. Steps muss >= 1 sein.");
+  req(num("train.eval_interval") >= 1, "train.eval_interval", "Eval-Intervall muss >= 1 sein.");
+  req(num("train.eval_batches") >= 1, "train.eval_batches", "Eval-Batches muss >= 1 sein.");
+  req(num("train.learning_rate") > 0, "train.learning_rate", "Learning Rate muss > 0 sein.");
+  req(Array.isArray(cfg.activations.spaces) && cfg.activations.spaces.length > 0, "activations.spaces", "Mindestens einen Space auswählen.");
+  req(num("clustering.n_bins") >= 2, "clustering.n_bins", "n_bins muss >= 2 sein.");
+  req(num("clustering.pca_grid_dims") >= 2, "clustering.pca_grid_dims", "PCA-Grid-Dims muss >= 2 sein.");
+  req(num("clustering.bin_low_q") < num("clustering.bin_high_q"), "clustering.bin_low_q", "q_low muss kleiner als q_high sein.");
+  const w = cfg.metrics.weights || {};
+  const wsum = Object.values(w).reduce((a, b) => a + Number(b || 0), 0);
+  req(wsum > 0, "metrics.weights.coverage", "Mindestens ein Metrik-Gewicht muss > 0 sein.");
+  Object.entries(w).forEach(([k, v]) => req(Number(v) >= 0, "metrics.weights." + k, "Gewichte müssen >= 0 sein."));
+  req(num("live.sample_tokens") >= 64, "live.sample_tokens", "Live-Stichprobe muss >= 64 sein.");
+  req(num("live.auto_every_checkpoint") >= 1, "live.auto_every_checkpoint", "Auto-Intervall muss >= 1 sein.");
+  return errors;
+}
+
+function showHPErrors(errors) {
+  S.hpErrors = errors || [];
+  const box = $("hpErrors");
+  $$(".hp-field.invalid").forEach((el) => el.classList.remove("invalid"));
+  (errors || []).forEach((e) => {
+    if (!e.path) return;
+    const field = document.querySelector(`.hp-field[data-path="${e.path}"]`);
+    if (field) field.classList.add("invalid");
+  });
+  if (!box) return;
+  if (!errors || !errors.length) {
+    box.classList.add("hidden");
+    box.innerHTML = "";
+    return;
+  }
+  box.innerHTML = `<div><strong>Bitte korrigieren:</strong></div><ul>${errors.map((e) => `<li>${escapeHtml(e.message)}</li>`).join("")}</ul>`;
+  box.classList.remove("hidden");
+}
+
+function updateJSONEditorFromDraft() {
+  if (document.activeElement === $("configEditor")) return;
+  if (S.draftConfig) $("configEditor").value = JSON.stringify(S.draftConfig, null, 2);
+}
+
+function setDraftFromConfig(config, force = false) {
+  if (!config) return;
+  const fp = JSON.stringify(config);
+  S.config = config;
+  if (S.configDirty && !force) return;
+  if (fp === S.configFingerprint && !force) return;
+  S.configFingerprint = fp;
+  S.draftConfig = deepClone(config);
+  S.configDirty = false;
+  renderHPForm();
+  if (document.activeElement !== $("configEditor")) {
+    $("configEditor").value = JSON.stringify(config, null, 2);
+  }
+}
+
+async function applyDraftAndStart(action) {
+  const cfg = S.draftConfig || S.config;
+  if (!cfg) {
+    toast("Keine Config geladen.", "error");
+    return;
+  }
+  const errors = validateDraft();
+  showHPErrors(errors);
+  if (errors.length) {
+    toast("Config ist ungültig — siehe Hyperparameter-Fehler.", "error");
+    return;
+  }
+  const labels = { train: "Training starten", retrain: "Neu trainieren", refresh: "Daten neu laden und trainieren" };
+  if (!confirm(`${labels[action] || action}? Das kann dauern.`)) return;
+  try {
+    const res = await api("/api/config", {
+      method: "POST",
+      body: JSON.stringify({ patch: cfg, action }),
+    });
+    S.configDirty = false;
+    S.config = res.status?.config || cfg;
+    resetReadyViews();
+    toast(`${labels[action] || action} gestartet.`);
+    pollStatus();
+  } catch (err) {
+    if (err.readiness) renderReadiness(err.readiness);
+    showHPErrors([{ path: "", message: String(err.message || err) }]);
+    toast(String(err.message || err), "error");
+  }
+}
+
+async function validateConfigForm() {
+  const cfg = S.draftConfig || S.config;
+  if (!cfg) return;
+  const errors = validateDraft();
+  showHPErrors(errors);
+  if (errors.length) return;
+  try {
+    const res = await api("/api/config/validate", {
+      method: "POST",
+      body: JSON.stringify({ patch: cfg }),
+    });
+    setDraftFromConfig(res.config, true);
+    toast("Config ist gültig.");
+  } catch (err) {
+    showHPErrors([{ path: "", message: String(err.message || err) }]);
+    toast(String(err.message || err), "error");
+  }
+}
+
+async function saveConfigForm() {
+  const cfg = S.draftConfig || S.config;
+  if (!cfg) return;
+  const errors = validateDraft();
+  showHPErrors(errors);
+  if (errors.length) return;
+  try {
+    const res = await api("/api/config", {
+      method: "POST",
+      body: JSON.stringify({ patch: cfg, action: "save" }),
+    });
+    S.config = res.status?.config || cfg;
+    S.configDirty = false;
+    setDraftFromConfig(S.config, true);
+    toast("Config gespeichert. Training startet erst auf Knopfdruck.");
+    pollStatus();
+  } catch (err) {
+    showHPErrors([{ path: "", message: String(err.message || err) }]);
+    toast(String(err.message || err), "error");
+  }
+}
+
+async function triggerLiveBuild(full) {
+  try {
+    const res = await api("/api/live/build", {
+      method: "POST",
+      body: JSON.stringify({ full: !!full }),
+    });
+    toast(res.message || (full ? "Full-Live-Build gestartet." : "Live-Stichprobe gestartet."));
+    if (res.readiness) renderReadiness(res.readiness);
+    pollStatus();
+  } catch (err) {
+    if (err.readiness) renderReadiness(err.readiness);
+    toast(String(err.message || err), "error");
+  }
+}
+
+async function loadCheckpoints() {
+  if (S.checkpointsLoading) return;
+  S.checkpointsLoading = true;
+  try {
+    const res = await api("/api/checkpoints");
+    S.checkpoints = res.checkpoints || [];
+    renderCheckpoints();
+  } catch (err) {
+    S.checkpoints = [];
+    renderCheckpoints();
+  } finally {
+    S.checkpointsLoading = false;
+  }
+}
+
+function renderCheckpoints() {
+  const table = $("checkpointTable");
+  if (!table) return;
+  const rows = S.checkpoints || [];
+  table.innerHTML = `
+    <thead><tr><th>Name</th><th>Art</th><th>Step</th><th>Val Loss</th><th>Größe</th><th></th></tr></thead>
+    <tbody>
+      ${rows.map((c) => `
+        <tr>
+          <td>${escapeHtml(c.name)}</td>
+          <td>${escapeHtml(c.kind || "")}</td>
+          <td class="num">${c.step ?? "–"}</td>
+          <td class="num">${fmtNum(c.val_loss, 4)}</td>
+          <td class="num">${fmtBytes(c.size)}</td>
+          <td><button class="btn small ckpt-load" data-name="${escapeHtml(c.name)}" ${S.status?.running ? "disabled" : ""}>Laden</button></td>
+        </tr>`).join("") || `<tr><td colspan="6" class="hint">Noch keine Checkpoints.</td></tr>`}
+    </tbody>`;
+  $$(".ckpt-load", table).forEach((btn) => {
+    btn.addEventListener("click", () => loadCheckpoint(btn.dataset.name));
+  });
+}
+
+async function saveCheckpoint() {
+  const name = $("ckptName").value;
+  try {
+    const res = await api("/api/checkpoints/save", {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    });
+    S.checkpoints = res.checkpoints || [];
+    renderCheckpoints();
+    $("ckptStatus").textContent = `Gespeichert: ${res.checkpoint?.name || name}`;
+    toast("Checkpoint gespeichert.");
+  } catch (err) {
+    toast(String(err.message || err), "error");
+  }
+}
+
+async function loadCheckpoint(name) {
+  if (!confirm(`Checkpoint '${name}' laden? Die vollen Feature-Space-Artefakte gelten danach nicht mehr; es startet ein Live-Build.`)) return;
+  try {
+    await api("/api/checkpoints/load", {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    });
+    resetReadyViews();
+    S.liveLoadedBuild = null;
+    toast("Checkpoint geladen; Live-Feature-Space startet.");
+    pollStatus();
+  } catch (err) {
+    if (err.readiness) renderReadiness(err.readiness);
+    toast(String(err.message || err), "error");
+  }
+}
+
+function renderReadiness(r) {
+  const box = $("readinessBox");
+  if (!box) return;
+  if (!r) {
+    box.classList.add("hidden");
+    return;
+  }
+  if (r.ready && !r.error) {
+    box.classList.add("hidden");
+    return;
+  }
+  box.className = r.error ? "error-box" : "warn-box";
+  box.innerHTML = `
+    <div><strong>${escapeHtml(r.title || "Status")}</strong></div>
+    <div style="margin-top:4px">${escapeHtml(r.detail || "")}</div>
+    <div style="margin-top:6px"><strong>Was tun:</strong> ${escapeHtml(r.actionable || "")}</div>
+  `;
+  box.classList.remove("hidden");
+}
+
+function renderLiveFeature(st) {
+  const live = st.live || {};
+  const r = st.readiness || {};
+  const meta = live.meta || {};
+  const running = !!r.live_running;
+  if ($("liveFeatureHint")) {
+    $("liveFeatureHint").textContent = live.ready
+      ? `bereit · Step ${meta.checkpoint_step ?? "?"} · ${meta.sample_tokens ?? "?"} Tokens${meta.full ? " (alle)" : " (Stichprobe)"}`
+      : running
+        ? `läuft · ${live.stage || ""}`
+        : "noch nicht berechnet";
+  }
+  if ($("liveFeatureProgress")) {
+    $("liveFeatureProgress").style.width = `${100 * (live.overall_progress || 0)}%`;
+  }
+  if ($("liveFeatureStatus")) {
+    const kv = [
+      ["Status", live.ready ? "bereit" : running ? "läuft" : "ausstehend"],
+      ["Stage", live.stage || "–"],
+      ["Meldung", live.message || "–"],
+      ["Checkpoint-Step", meta.checkpoint_step ?? st.model_step ?? "–"],
+      ["Tokens", meta.sample_tokens ?? "–"],
+      ["Modus", meta.full ? "alle Daten" : "Stichprobe"],
+      ["Build", meta.build_id || "–"],
+      ["Fehler", live.error ? "ja (Log ansehen)" : "nein"],
+    ];
+    $("liveFeatureStatus").innerHTML = kv.map(([k, v]) => `<div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(String(v ?? "–"))}</div>`).join("");
+  }
+  if ($("btnLiveSample")) $("btnLiveSample").disabled = !st.model_ready || running;
+  if ($("btnLiveFull")) $("btnLiveFull").disabled = !st.model_ready || running;
+}
+
+async function loadLiveReady(st) {
+  if (st.ready) return;
+  const buildId = st.live?.meta?.build_id;
+  if (!buildId || buildId === S.liveLoadedBuild) return;
+  S.liveLoadedBuild = buildId;
+  S.liveReady = true;
+  try {
+    const [spaces, overview] = await Promise.all([api("/api/spaces"), api("/api/overview")]);
+    S.spaces = spaces;
+    S.overview = overview;
+    populateSpaceSelects();
+    renderOverview();
+    S.points = null;
+    S.space = null;
+    S.rawPoints = null;
+    if (S.status) await loadSpace();
+  } catch (err) {
+    if (err.readiness) renderReadiness(err.readiness);
+  }
 }
 
 async function pollStatus() {

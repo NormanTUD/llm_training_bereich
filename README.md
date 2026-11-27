@@ -69,6 +69,12 @@ es deutlich länger dauern. Das Modell ist absichtlich klein; es soll den
 Feature-Space zeigen, kein perfektes Sprachmodell sein. Wenn du zuerst nur die
 Pipeline testen willst, nimm `--quick`.
 
+Während des Trainings siehst du im Pipeline-Tab eine Live-Loss-Kurve. Sobald
+der erste Eval-Checkpoint geladen ist, funktioniert der Generator bereits —
+schon während das Training weiterläuft und erst recht, während Aktivierungen,
+Statistik und Cluster berechnet werden. Die Feature-Space-Scores kommen nach,
+sobald diese Schritte fertig sind.
+
 Schneller Smoke-Test:
 
 ```bash
@@ -472,9 +478,10 @@ Loss-Kurve (Train/Val), Modellparameter, Checkpoints und History-Tabelle.
 - „Nur analysieren“: schiebt den Prompt durch das Modell und zeigt die
   Cluster-/Novelty-Werte der Prompt-Tokens.
 - „Vervollständigen“: generiert Token für Token (mit Temperatur, Top-k, Seed).
-- Der Generator wird nutzbar, sobald ein Modell-Checkpoint geladen ist — auch
-  wenn Aktivierungen, Statistik und Cluster noch laufen. In dieser Phase gibt
-  es schon Text und Next-Token-Entropie; die Feature-Space-Scores werden
+- Der Generator wird nutzbar, sobald der erste Eval-Checkpoint geladen ist —
+  ggf. schon während das Training weiterläuft, und erst recht, während
+  Aktivierungen, Statistik und Cluster noch berechnet werden. In dieser Phase
+  gibt es schon Text und Next-Token-Entropie; die Feature-Space-Scores werden
   nachgereicht. Vor dem ersten Checkpoint erscheint eine klare Wartemeldung
   statt eines Tracebacks.
 - Step-Slider und Play: Token für Token abspielen.

@@ -32,7 +32,7 @@ from .metrics import (
     load_metrics,
     load_metrics_index,
 )
-from .model import build_model
+from .model import build_model, load_model
 from .stats import (
     compute_stats,
     load_pca_coords,
@@ -220,6 +220,7 @@ class Runtime:
         self.config = config
         self.state = state
         self.lock = threading.RLock()
+        self.model_lock = threading.RLock()
         self.pipeline_thread: Optional[threading.Thread] = None
         self.ready = False
         self.model_ready = False
@@ -378,6 +379,7 @@ class Runtime:
                     token_data["val_ids"],
                     self.device,
                     state=self.state,
+                    on_checkpoint=self._on_checkpoint,
                 )
                 write_json(
                     self.run_dir / "model_meta.json",
@@ -394,8 +396,9 @@ class Runtime:
 
             model, payload = load_best_model(cfg, self.device)
             model.set_mlp_mode(cfg.activations.mlp_mode)
-            self.model = model
-            self.model_ready = True
+            with self.model_lock:
+                self.model = model
+                self.model_ready = True
             self.state.log(
                 "Modell geladen: der Generator ist ab jetzt nutzbar, "
                 "auch wenn Cluster/Metriken noch berechnet werden."
@@ -449,6 +452,17 @@ class Runtime:
             self.state.fail(err)
             self.state.log("PIPELINE-FEHLER:\n" + err)
 
+    def _on_checkpoint(self, path: Path, step: int, val_loss: Optional[float]) -> None:
+        model, _ = load_model(path, device=self.device)
+        model.set_mlp_mode(self.config.activations.mlp_mode)
+        with self.model_lock:
+            self.model = model
+            self.model_ready = True
+        self.state.log(
+            f"Checkpoint step {step} geladen: der Generator ist ab jetzt nutzbar "
+            f"(val_loss={val_loss})."
+        )
+
     def _build_all_clusters(self, state: Optional[State] = None) -> None:
         specs = self.specs()
         models: Dict[Tuple[str, int], Any] = {}
@@ -493,10 +507,28 @@ class Runtime:
             if self.model is None:
                 model, _ = load_best_model(cfg, self.device)
                 model.set_mlp_mode(cfg.activations.mlp_mode)
-                self.model = model
-            self.model_ready = True
+                with self.model_lock:
+                    self.model = model
+            with self.model_lock:
+                self.model_ready = True
             self.scorer = Scorer(cfg)
             self.dataset_meta = read_json(self.run_dir / "dataset.json", default=self.dataset_meta)
+            if not self.state.live_history:
+                hist = read_json(self.run_dir / "training_history.json", default={})
+                for entry in hist.get("history", []):
+                    if "step" not in entry or "train_loss" not in entry:
+                        continue
+                    self.state.live_history.append(
+                        {
+                            "step": int(entry["step"]),
+                            "train_loss": float(entry["train_loss"]),
+                            "val_loss": float(entry["val_loss"]) if entry.get("val_loss") is not None else None,
+                            "lr": float(entry.get("lr", 0.0)),
+                            "elapsed": float(entry.get("elapsed", 0.0)),
+                        }
+                    )
+                if self.state.live_history:
+                    self.state.extra.update(self.state.live_history[-1])
             self.ready = self._can_load_ready()
             if force and not self.ready:
                 raise RuntimeError(
@@ -551,6 +583,10 @@ class Runtime:
         try:
             cfg = self.config
             ensure_dir(self.run_dir)
+            try:
+                (self.run_dir / "ready.json").unlink()
+            except FileNotFoundError:
+                pass
             if not self.activation_index:
                 self.activation_index = load_activation_index(cfg)
             if not self.stats_index:
@@ -1089,16 +1125,18 @@ class Runtime:
         ids: List[int],
         context_length: int,
         stream: bool = False,
+        model=None,
     ) -> List[Dict[str, Any]]:
         """Collect per-token activation vectors and teacher-forced next-token stats."""
-        if self.model is None:
+        model = model or self.model
+        if model is None:
             raise RuntimeError("Modell nicht geladen.")
         if len(ids) == 0:
             return []
         records: List[Dict[str, Any]] = []
         ctx = context_length
         stride = max(1, ctx // 2)
-        self.model.eval()
+        model.eval()
         with torch.inference_mode():
             block_start = 0
             while block_start < len(ids):
@@ -1106,7 +1144,7 @@ class Runtime:
                 window_start = max(0, block_end - ctx)
                 window = ids[window_start:block_end]
                 x = torch.as_tensor(window, dtype=torch.long, device=self.device).unsqueeze(0)
-                logits, acts, _ = self.model(x, return_activations=True)
+                logits, acts, _ = model(x, return_activations=True)
                 own_start = block_start - window_start
                 own_end = len(window)
                 for local_pos in range(own_start, own_end):
@@ -1147,6 +1185,8 @@ class Runtime:
         evaluate_only: bool = False,
     ) -> Dict[str, Any]:
         self._require_model()
+        with self.model_lock:
+            model = self.model
         rng = np.random.default_rng(int(seed))
         set_seed(int(seed))
         ids_map = special_ids(self.tokenizer)
@@ -1156,14 +1196,14 @@ class Runtime:
         all_ids = [bos] + [int(i) for i in prompt_ids]
         ctx = int(self.config.model.context_length)
 
-        prompt_records = self.collect_sequence(all_ids, ctx)
+        prompt_records = self.collect_sequence(all_ids, ctx, model=model)
         # collect_sequence returns positions relative to all_ids (bos=0).
         for rec in prompt_records:
             rec["kind"] = "prompt"
         generated_records: List[Dict[str, Any]] = []
         pending_meta: Optional[Dict[str, Any]] = None
         stop_reason = "max_tokens"
-        self.model.eval()
+        model.eval()
         ids_map = special_ids(self.tokenizer)
         blocked = {ids_map["<pad>"], ids_map["<bos>"], ids_map["<unk>"]}
         vocab_size = int(self.tokenizer.get_vocab_size())
@@ -1196,7 +1236,7 @@ class Runtime:
             while True:
                 window = all_ids[-ctx:]
                 x = torch.as_tensor(window, dtype=torch.long, device=self.device).unsqueeze(0)
-                logits, acts, _ = self.model(x, return_activations=True)
+                logits, acts, _ = model(x, return_activations=True)
                 last_logits = logits[0, -1, :].detach().float().cpu().numpy()
 
                 if step > 0:

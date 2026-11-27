@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import torch
@@ -76,6 +76,7 @@ def train_model(
     val_ids: Sequence[int] | np.ndarray,
     device: torch.device,
     state: Any = None,
+    on_checkpoint: Optional[Callable[[Path, int, Optional[float]], None]] = None,
 ) -> Dict[str, Any]:
     cfg = config.train
     run_dir = ensure_dir(config.data.run_dir)
@@ -222,6 +223,11 @@ def train_model(
                     val_loss if have_val else None,
                     extra={"history_entry": entry},
                 )
+                if on_checkpoint is not None:
+                    try:
+                        on_checkpoint(run_dir / "model_best.pt", step, val_loss if have_val else None)
+                    except Exception as exc:  # noqa: BLE001
+                        _log(state, f"Checkpoint-Callback fehlgeschlagen: {exc}")
                 _log(state, f"Checkpoint: neues bestes Modell bei step {step} (loss={score:.4f}).")
             else:
                 stale += 1

@@ -112,6 +112,13 @@
     "aggregate": "both",
     "p_cell_empty": 1.0
   },
+  "live": {
+    "enabled": true,
+    "sample_tokens": 3000,
+    "auto_every_checkpoint": 1,
+    "include_val": true,
+    "keep_builds": 2
+  },
   "server": {
     "host": "127.0.0.1",
     "port": 8765,

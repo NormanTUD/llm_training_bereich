@@ -395,7 +395,7 @@ class Runtime:
             title = "Pipeline-Fehler."
             detail = "Ein Schritt ist fehlgeschlagen; die Artefakte sind unvollständig."
             actionable = "Öffne den Pipeline-Tab und lies den Fehler im Log. Behebe die Ursache und starte den Lauf erneut."
-        elif self.live_ready and stage in {"training", "activations", "stats", "clusters", "metrics"}:
+        elif self.live_ready and not self.ready and stage in {"training", "activations", "stats", "clusters", "metrics", "ready"}:
             title = (
                 f"Live-Scores verfügbar (Step {self.live_meta.get('checkpoint_step')}, "
                 f"{self.live_meta.get('sample_tokens', '?')} Tokens)."

@@ -284,3 +284,17 @@ math mtext { color: var(--text); }
 ::-webkit-scrollbar-thumb:hover { background: #34455a; }
 
 .gen-output .tok.empty { display: inline-block; min-width: 2px; background: rgba(255,255,255,0.04); }
+
+.hp-form { display: grid; gap: 14px; }
+.hp-section { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: rgba(255,255,255,0.015); }
+.hp-section h3 { margin: 0 0 9px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px; color: var(--muted); }
+.hp-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 9px 12px; }
+.hp-field { display: flex; flex-direction: column; gap: 4px; font-size: 10.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.35px; }
+.hp-field input, .hp-field select { width: 100%; padding: 7px 8px; font-size: 12.5px; }
+.hp-field input[type="checkbox"] { width: auto; height: 16px; }
+.hp-help { text-transform: none; letter-spacing: 0; color: var(--dim); font-size: 10px; }
+.hp-field.invalid input, .hp-field.invalid select { border-color: var(--danger); box-shadow: 0 0 0 3px rgba(251,113,133,0.12); }
+.hp-checks { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 9px; }
+.hp-checks label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text); text-transform: none; letter-spacing: 0; }
+#hpErrors ul { margin: 6px 0 0 18px; padding: 0; }
+#hpErrors li { margin-bottom: 3px; }

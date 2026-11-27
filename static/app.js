@@ -33,6 +33,7 @@ const S = {
   loadedReady: false,
   loadingReady: false,
   configDirty: false,
+  configFingerprint: null,
   pollBusy: false,
   spaceReq: 0,
   rawReq: 0,
@@ -318,6 +319,7 @@ const HP_SCHEMA = [
       { path: "data.split_mode", label: "Split-Modus", type: "select", options: ["contiguous", "random", "none"] },
       { path: "data.max_chars", label: "Max. Zeichen (0=alle)", type: "int", min: 0, step: 1000 },
       { path: "data.min_paragraph_chars", label: "Min. Paragraph-Zeichen", type: "int", min: 1 },
+      { path: "data.seed", label: "Data-Seed", type: "int", min: 0 },
     ],
   },
   {
@@ -337,6 +339,7 @@ const HP_SCHEMA = [
       { path: "model.d_ff", label: "d_ff (MLP)", type: "int", min: 8, step: 8, help: "mindestens d_model" },
       { path: "model.dropout", label: "Dropout", type: "float", min: 0, max: 0.95, step: 0.01 },
       { path: "model.tie_weights", label: "Weight Tying", type: "bool" },
+      { path: "model.init_std", label: "Init-Std", type: "float", min: 0.0001, step: 0.001 },
     ],
   },
   {
@@ -353,6 +356,8 @@ const HP_SCHEMA = [
       { path: "train.grad_clip", label: "Grad Clip", type: "float", min: 0, step: 0.1 },
       { path: "train.patience", label: "Patience", type: "int", min: 0 },
       { path: "train.num_threads", label: "CPU-Threads", type: "int", min: 1 },
+      { path: "train.log_interval", label: "Log-Intervall", type: "int", min: 1 },
+      { path: "train.seed", label: "Train-Seed", type: "int", min: 0 },
     ],
   },
   {
@@ -367,6 +372,9 @@ const HP_SCHEMA = [
       { path: "activations.metric_sample", label: "Metrik-Stichprobe", type: "int", min: 64 },
       { path: "activations.stats_sample", label: "Stats-Stichprobe", type: "int", min: 64 },
       { path: "activations.pca_store_dims", label: "PCA-Dims", type: "int", min: 2 },
+      { path: "activations.pca_fit_sample", label: "PCA-Fit-Stichprobe", type: "int", min: 64 },
+      { path: "activations.exclude_special", label: "Special Tokens ausschließen", type: "bool" },
+      { path: "activations.seed", label: "Activation-Seed", type: "int", min: 0 },
     ],
   },
   {
@@ -386,6 +394,8 @@ const HP_SCHEMA = [
       { path: "clustering.sweep_sample", label: "Sweep-Stichprobe", type: "int", min: 64 },
       { path: "clustering.viz_bins", label: "Viz-Bins", type: "int", min: 2 },
       { path: "clustering.viz_dims", label: "Viz-Dims", type: "select", options: [2, 3] },
+      { path: "clustering.sweep_n_bins", label: "Sweep n_bins", type: "list", help: "Komma-getrennt, z.B. 2,4,8,16,32" },
+      { path: "clustering.seed", label: "Cluster-Seed", type: "int", min: 0 },
     ],
   },
   {
@@ -399,6 +409,7 @@ const HP_SCHEMA = [
       { path: "metrics.aggregate", label: "Aggregation", type: "select", options: ["max", "mean", "both"] },
       { path: "metrics.cell_distance_space", label: "Zell-Distanzraum", type: "select", options: ["auto", "full", "pca"] },
       { path: "metrics.knn_distance_space", label: "kNN-Distanzraum", type: "select", options: ["auto", "full", "pca"] },
+      { path: "metrics.p_cell_empty", label: "p_cell für leere Zelle", type: "float", min: 0, max: 1, step: 0.05 },
     ],
   },
   {
@@ -449,6 +460,10 @@ function renderHPForm() {
           input.appendChild(o);
         });
         input.value = String(cur);
+      } else if (f.type === "list") {
+        input = document.createElement("input");
+        input.type = "text";
+        input.value = Array.isArray(cur) ? cur.join(",") : String(cur ?? "");
       } else if (f.type === "divisors") {
         input = document.createElement("select");
         const dm = Number(getPath(cfg, "model.d_model")) || 64;
@@ -481,6 +496,7 @@ function renderHPForm() {
         else if (f.type === "int") val = parseInt(input.value, 10);
         else if (f.type === "float") val = parseFloat(input.value);
         else if (f.type === "select" && f.options.length && typeof f.options[0] === "number") val = Number(input.value);
+        else if (f.type === "list") val = input.value.split(",").map((x) => parseInt(x.trim(), 10)).filter((x) => !Number.isNaN(x));
         else val = input.value;
         if (typeof val === "number" && Number.isNaN(val)) val = 0;
         setPath(cfg, f.path, val);
@@ -562,6 +578,7 @@ function validateDraft() {
   req(num("clustering.n_bins") >= 2, "clustering.n_bins", "n_bins muss >= 2 sein.");
   req(num("clustering.pca_grid_dims") >= 2, "clustering.pca_grid_dims", "PCA-Grid-Dims muss >= 2 sein.");
   req(num("clustering.bin_low_q") < num("clustering.bin_high_q"), "clustering.bin_low_q", "q_low muss kleiner als q_high sein.");
+  req(Array.isArray(cfg.clustering.sweep_n_bins) && cfg.clustering.sweep_n_bins.length > 0, "clustering.sweep_n_bins", "Sweep n_bins darf nicht leer sein.");
   const w = cfg.metrics.weights || {};
   const wsum = Object.values(w).reduce((a, b) => a + Number(b || 0), 0);
   req(wsum > 0, "metrics.weights.coverage", "Mindestens ein Metrik-Gewicht muss > 0 sein.");
@@ -610,7 +627,20 @@ function setDraftFromConfig(config, force = false) {
   }
 }
 
+function syncDraftFromEditor() {
+  if (!S.configDirty) return true;
+  try {
+    S.draftConfig = JSON.parse($("configEditor").value);
+    renderHPForm();
+    return true;
+  } catch (err) {
+    showHPErrors([{ path: "", message: `JSON-Fehler: ${err.message}` }]);
+    return false;
+  }
+}
+
 async function applyDraftAndStart(action) {
+  if (!syncDraftFromEditor()) return;
   const cfg = S.draftConfig || S.config;
   if (!cfg) {
     toast("Keine Config geladen.", "error");
@@ -642,6 +672,7 @@ async function applyDraftAndStart(action) {
 }
 
 async function validateConfigForm() {
+  if (!syncDraftFromEditor()) return;
   const cfg = S.draftConfig || S.config;
   if (!cfg) return;
   const errors = validateDraft();
@@ -661,6 +692,7 @@ async function validateConfigForm() {
 }
 
 async function saveConfigForm() {
+  if (!syncDraftFromEditor()) return;
   const cfg = S.draftConfig || S.config;
   if (!cfg) return;
   const errors = validateDraft();
@@ -849,6 +881,11 @@ async function pollStatus() {
     renderStatus(st);
     if (st.ready && !S.loadedReady && !S.loadingReady) loadAllReady();
     if (!st.ready && S.loadedReady) S.loadedReady = false;
+    if (!st.ready && st.live?.ready) loadLiveReady(st);
+    if (st.model_step !== S.lastModelStep) {
+      S.lastModelStep = st.model_step;
+      loadCheckpoints();
+    }
     if (!["idle", "data", "ready"].includes(st.stage) && !S.dataset) loadDatasetOnly();
   } catch (err) {
     $("statusBadge").textContent = "offline";
@@ -861,8 +898,16 @@ async function pollStatus() {
 
 function renderStatus(st) {
   const badge = $("statusBadge");
-  badge.textContent = st.error ? "error" : st.stage;
-  badge.className = "badge " + (st.error ? "err" : st.stage === "ready" ? "ok" : st.running ? "warn" : "");
+  badge.textContent = st.error
+    ? "error"
+    : st.ready
+      ? "ready"
+      : st.live?.ready
+        ? "live-ready"
+        : st.model_ready
+          ? "model-ready"
+          : st.stage;
+  badge.className = "badge " + (st.error ? "err" : st.ready || st.live?.ready ? "ok" : st.model_ready || st.running ? "warn" : "");
   $("statusMessage").textContent = st.message || "";
   $("deviceBadge").textContent = `${st.device || "?"} · ${st.run_dir || ""}`;
   $("elapsedBadge").textContent = fmtDuration(st.elapsed);
@@ -903,35 +948,48 @@ function renderStatus(st) {
   log.textContent = (st.logs || []).join("\n");
   if ($("autoScrollLog").checked) log.scrollTop = log.scrollHeight;
 
-  if (!S.configDirty && document.activeElement !== $("configEditor") && st.config) {
-    S.config = st.config;
-    $("configEditor").value = JSON.stringify(st.config, null, 2);
-  }
+  if (st.config) setDraftFromConfig(st.config);
 
   renderLiveTraining(st);
+  renderLiveFeature(st);
+  renderReadiness(st.readiness);
   if (S.lastTab === "training" && !S.training) renderTrainingLive(st);
 
+  const r = st.readiness || {};
   const gr = $("genReadiness");
   if (gr) {
     if (st.model_ready) {
       gr.textContent = st.ready
-        ? "Modell und Feature-Space sind bereit."
-        : "Modell ist geladen — Vervollständigen funktioniert bereits. Feature-Space-Scores folgen, sobald Cluster/Metriken fertig sind.";
+        ? "Modell und volle Feature-Space-Artefakte sind bereit."
+        : st.live?.ready
+          ? `Live-Scores verfügbar (Step ${r.live_checkpoint_step ?? "?"}, ${r.live_tokens ?? "?"} Tokens). Volle Scores folgen nach Abschluss der Pipeline.`
+          : `Modell geladen. ${r.actionable || "Live-Feature-Space wird vorbereitet."}`;
     } else {
-      gr.textContent = "Modell wird noch trainiert. Sobald der erste Checkpoint geladen ist, kann vervollständigt werden.";
+      gr.textContent = r.title ? `${r.title} ${r.actionable || ""}` : "Modell wird noch trainiert. Nach dem ersten Checkpoint kann vervollständigt werden.";
     }
   }
-  if (!st.ready && !S.points) {
+  if (!st.ready && !st.live?.ready) {
     const w = $("spaceWarning");
     if (w) {
-      w.innerHTML = `Feature Space ist noch nicht bereit. Aktueller Stage: <strong>${escapeHtml(st.stage)}</strong> — ${escapeHtml(st.message || "")}`;
+      w.innerHTML = `<strong>${escapeHtml(r.title || "Feature Space noch nicht bereit")}</strong><br>${escapeHtml(r.detail || "")}<br><strong>Was tun:</strong> ${escapeHtml(r.actionable || "")}`;
+      w.classList.remove("hidden");
+    }
+  } else if (!st.ready && st.live?.ready && !S.points) {
+    const w = $("spaceWarning");
+    if (w) {
+      w.innerHTML = `<strong>${escapeHtml(r.title || "Live-Scores verfügbar")}</strong><br>${escapeHtml(r.detail || "")}<br><strong>Was tun:</strong> ${escapeHtml(r.actionable || "")}`;
       w.classList.remove("hidden");
     }
   }
-  const busy = st.running || (st.stage !== "ready" && st.stage !== "idle" && st.stage !== "error");
-  ["btnStart", "btnRetrain", "btnRefreshData", "btnSaveConfig", "btnRetrainConfig", "btnApplyClusters"].forEach((id) => {
+  const busy = st.running;
+  ["btnTrain", "btnRetrain", "btnRefreshData", "btnLoad", "btnApplyClusters", "btnApplyConfig", "btnSaveConfig", "btnRetrainConfig"].forEach((id) => {
     if ($(id)) $(id).disabled = busy;
   });
+  if ($("btnValidateConfig")) $("btnValidateConfig").disabled = false;
+  if ($("btnSaveCheckpoint")) $("btnSaveCheckpoint").disabled = !st.model_ready;
+  if ($("btnLiveSample")) $("btnLiveSample").disabled = !st.model_ready || !!r.live_running;
+  if ($("btnLiveFull")) $("btnLiveFull").disabled = !st.model_ready || !!r.live_running;
+  $$(".ckpt-load").forEach((b) => { b.disabled = !!st.running; });
   if (st.error) $("statusMessage").title = st.error;
 }
 
@@ -952,6 +1010,8 @@ function resetReadyViews() {
   S.selectedGen = null;
   S.step = 0;
   S.loadedReady = false;
+  S.liveLoadedBuild = null;
+  S.liveReady = false;
   ["spaceScatter", "rawScatter", "clusterBars", "sweepChart", "dimStatsChart", "genHeatmap", "genScatter"].forEach(clearCanvas);
   if ($("genOutput")) $("genOutput").textContent = "Pipeline läuft — bitte warten.";
   if ($("genOverall")) $("genOverall").innerHTML = "";
@@ -974,8 +1034,9 @@ async function startAction(action) {
 async function loadConfigEditor() {
   try {
     const cfg = await api("/api/config");
-    S.config = cfg;
-    if (!S.configDirty) $("configEditor").value = JSON.stringify(cfg, null, 2);
+    setDraftFromConfig(cfg, true);
+    loadCheckpoints();
+    loadDatasetOnly();
   } catch (err) {
     $("configEditor").value = "";
   }
@@ -1020,7 +1081,9 @@ async function loadAllReady() {
     S.training = training;
     S.config = config;
     S.overview = overview;
-    if (!S.configDirty) $("configEditor").value = JSON.stringify(config, null, 2);
+    S.liveReady = false;
+    if (!S.configDirty) setDraftFromConfig(config);
+    loadCheckpoints();
     populateSpaceSelects();
     renderDataset();
     renderTraining();
@@ -1095,6 +1158,23 @@ async function applyClusterControls() {
   updateSelectionFromControls();
   const mode = S.selection.mode;
   const n = S.selection.n_bins;
+  if (S.status?.live?.ready && !S.status?.ready) {
+    if (S.status.running) {
+      toast("Training läuft. Live-Cluster-Änderungen erst nach dem Training oder über einen neuen Live-Build.", "error");
+      return;
+    }
+    if (!S.draftConfig) S.draftConfig = deepClone(S.config);
+    if (mode === "kmeans") S.draftConfig.clustering.kmeans_clusters = n;
+    else if (mode === "pq") S.draftConfig.clustering.pq_codebook_size = n;
+    else S.draftConfig.clustering.n_bins = n;
+    S.draftConfig.clustering.grid_mode = mode;
+    S.configDirty = true;
+    updateJSONEditorFromDraft();
+    await saveConfigForm();
+    if (S.configDirty) return;
+    await triggerLiveBuild(false);
+    return;
+  }
   const patch = { clustering: {} };
   if (mode === "kmeans") patch.clustering.kmeans_clusters = n;
   else if (mode === "pq") patch.clustering.pq_codebook_size = n;
@@ -1278,7 +1358,7 @@ function renderTraining() {
 }
 
 async function loadSpace() {
-  if (!S.loadedReady && !S.status?.ready) return;
+  if (!S.loadedReady && !S.status?.ready && !S.status?.live?.ready) return;
   updateSelectionFromControls();
   const req = ++S.spaceReq;
   const sel = S.selection;
@@ -1297,7 +1377,16 @@ async function loadSpace() {
     renderSpaceCharts();
     loadRawPoints();
   } catch (err) {
-    toast(`Space laden fehlgeschlagen: ${err.message || err}`, "error");
+    if (err.readiness) {
+      renderReadiness(err.readiness);
+      const w = $("spaceWarning");
+      if (w) {
+        w.innerHTML = `<strong>${escapeHtml(err.readiness.title || "Feature Space nicht bereit")}</strong><br>${escapeHtml(err.readiness.detail || "")}<br><strong>Was tun:</strong> ${escapeHtml(err.readiness.actionable || "")}`;
+        w.classList.remove("hidden");
+      }
+    } else {
+      toast(`Space laden fehlgeschlagen: ${err.message || err}`, "error");
+    }
   }
 }
 
@@ -1308,7 +1397,11 @@ function renderOverview() {
   const va = o.val || {};
   const trm = o.train_max || {};
   const vam = o.val_max || {};
+  const srcLabel = S.overview.source === "live"
+    ? `Live · Step ${S.overview.source_meta?.checkpoint_step ?? "?"} · ${S.overview.source_meta?.sample_tokens ?? "?"} Tokens`
+    : "Volle Artefakte";
   $("overviewSummary").innerHTML = [
+    ["Quelle", srcLabel],
     ["Modus", `${S.overview.cluster_mode} · n=${S.overview.n_bins}`],
     ["Train-Stichprobe", S.overview.train_sample_size?.toLocaleString("de-DE")],
     ["Val-Stichprobe", S.overview.val_sample_size?.toLocaleString("de-DE")],
@@ -1358,6 +1451,12 @@ function renderSpaceDetails() {
   const d = S.space;
   const c = d.cluster || {};
   const m = d.metrics || {};
+  if ($("sourceBadge")) {
+    $("sourceBadge").textContent = d.source === "live"
+      ? `Live · Step ${d.source_meta?.checkpoint_step ?? "?"} · ${d.source_meta?.sample_tokens ?? "?"} Tokens`
+      : "Volle Artefakte";
+    $("sourceBadge").className = "badge " + (d.source === "live" ? "warn" : "ok");
+  }
   const title = `${d.space} · Layer ${d.layer} · dim ${d.dim}`;
   $("scatterTitle").textContent = `PCA-Projektion · ${title}`;
   $("scatterHint").textContent = `${d.n_train.toLocaleString("de-DE")} Train · ${d.n_val.toLocaleString("de-DE")} Val`;
@@ -1395,6 +1494,9 @@ function renderSpaceDetails() {
   $("scatterHint").textContent += pca.length ? ` · PC1 ${fmtPct(pca[0])} / PC2 ${fmtPct(pca[1] || 0)}` : "";
 
   const warnings = [];
+  if (d.source === "live" && d.readiness) {
+    warnings.push(`${d.readiness.title || "Live-Scores"} ${d.readiness.detail || ""} Was tun: ${d.readiness.actionable || ""}`);
+  }
   if (d.stale_metrics) warnings.push("Die Punkt-Metriken stammen noch vom zuletzt berechneten Cluster-Modus. Klicke „Cluster neu berechnen“, damit Punkte und Cluster zusammenpassen.");
   if (d.mode === "full" && (c.n_clusters || 0) > 0.8 * (d.n_train || 1)) warnings.push(`Full-Space-Grid: ${c.n_clusters?.toLocaleString("de-DE")} Zellen bei ${d.n_train?.toLocaleString("de-DE")} Train-Tokens. Fast jeder Token hat eine eigene Zelle — das ist der Fluch der Dimensionen.`);
   if (d.mode === "pq" || d.mode === "kmeans") warnings.push("PQ/k-Means nutzen ggf. PCA-Koordinaten und Standardisierung. Details stehen in der Formel-Doku.");
@@ -1413,6 +1515,24 @@ function renderSpaceDetails() {
   $("rawDimY").max = Math.max(0, d.dim - 1);
   if (Number($("rawDimX").value) >= d.dim) $("rawDimX").value = 0;
   if (Number($("rawDimY").value) >= d.dim) $("rawDimY").value = Math.min(1, d.dim - 1);
+  renderClusterTable(c, d);
+}
+
+function renderClusterTable(c, d) {
+  if (!$("clusterTable")) return;
+  const rows = c.top_clusters || [];
+  if ($("clusterTableHint")) {
+    $("clusterTableHint").textContent = `${d.source === "live" ? "Live" : "Voll"} · ${Number(c.n_train || 0).toLocaleString("de-DE")} Train-Tokens · Modus ${c.mode || d.mode} · ${Number(c.n_clusters || 0).toLocaleString("de-DE")} Cluster`;
+  }
+  $("clusterTable").innerHTML = `
+    <thead><tr><th>Cluster-ID</th><th>Token-Count</th><th>Anteil</th></tr></thead>
+    <tbody>
+      ${rows.map((r) => `<tr>
+        <td class="num">${r.cluster_id}</td>
+        <td class="num">${Number(r.count).toLocaleString("de-DE")}</td>
+        <td class="num">${fmtPct(r.fraction)}</td>
+      </tr>`).join("") || `<tr><td colspan="3" class="hint">Keine Cluster-Daten.</td></tr>`}
+    </tbody>`;
 }
 
 function sweepHint(sweep) {
@@ -2225,6 +2345,35 @@ async function inspectIndex(idx) {
   }
 }
 
+function renderAllSpecsTable(container, allSpecs) {
+  const keys = Object.keys(allSpecs || {});
+  if (!keys.length) return;
+  const h = document.createElement("h3");
+  h.textContent = "Alle Layer / Spaces";
+  container.appendChild(h);
+  const div = document.createElement("div");
+  div.className = "table-wrap";
+  const rows = keys.map((k) => {
+    const s = allSpecs[k] || {};
+    return `<tr>
+      <td>${escapeHtml(k)}</td>
+      <td class="num">${s.cluster_id ?? "–"}</td>
+      <td class="num">${fmtNum(s.cell_count)}</td>
+      <td class="num">${fmtPct(s.cell_fraction)}</td>
+      <td>${s.coverage ? "ja" : "nein"}</td>
+      <td class="num">${fmtNum(s.dist_cell)}</td>
+      <td class="num">${fmtNum(s.p_cell)}</td>
+      <td class="num">${fmtNum(s.score)}</td>
+    </tr>`;
+  }).join("");
+  div.innerHTML = `
+    <table class="data-table">
+      <thead><tr><th>Layer/Space</th><th>Cluster</th><th>n_cell</th><th>Anteil</th><th>Coverage</th><th>Dist</th><th>p_cell</th><th>Score</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>`;
+  container.appendChild(div);
+}
+
 function renderTokenInspector(data, target) {
   const s = data.score || {};
   const cfg = data.config || {};
@@ -2303,6 +2452,45 @@ function renderTokenInspector(data, target) {
       </table>`;
     target.appendChild(div);
   }
+  if (data.all_specs) renderAllSpecsTable(target, data.all_specs);
+}
+
+function renderGenAllLayers() {
+  const table = $("genAllLayers");
+  if (!table) return;
+  if (!S.generation || !S.selectedGen) {
+    table.innerHTML = `<tbody><tr><td class="hint">Klicke ein Token in Tabelle, Heatmap oder Trajektorie.</td></tr></tbody>`;
+    return;
+  }
+  const t = S.generation.tokens[S.selectedGen.i];
+  const specs = t?.specs || {};
+  const keys = Object.keys(specs);
+  if (!keys.length) {
+    table.innerHTML = `<tbody><tr><td class="hint">Für dieses Token liegen noch keine Feature-Space-Scores vor.</td></tr></tbody>`;
+    return;
+  }
+  const rows = keys.map((k) => {
+    const s = specs[k] || {};
+    return `<tr>
+      <td>${escapeHtml(k)}</td>
+      <td class="num">${s.cluster_id ?? "–"}</td>
+      <td class="num">${fmtNum(s.cell_count)}</td>
+      <td class="num">${fmtPct(s.cell_fraction)}</td>
+      <td>${s.coverage ? "ja" : "nein"}</td>
+      <td class="num">${fmtNum(s.dist_cell)}</td>
+      <td class="num">${fmtNum(s.p_cell)}</td>
+      <td class="num">${fmtNum(s.p_global)}</td>
+      <td class="num">${fmtNum(s.p_knn)}</td>
+      <td class="num">${fmtNum(s.range_fraction)}</td>
+      <td class="num">${fmtNum(s.score)}</td>
+    </tr>`;
+  }).join("");
+  table.innerHTML = `
+    <thead><tr>
+      <th>Layer/Space</th><th>Cluster</th><th>n_cell</th><th>Anteil</th><th>Coverage</th>
+      <th>Dist</th><th>p_cell</th><th>p_global</th><th>p_knn</th><th>Range</th><th>Score</th>
+    </tr></thead>
+    <tbody>${rows}</tbody>`;
 }
 
 async function runGeneration(evaluateOnly) {
@@ -2324,7 +2512,10 @@ async function runGeneration(evaluateOnly) {
     const res = await api("/api/generate", { method: "POST", body: JSON.stringify(body) });
     S.generation = res;
     S.step = res.tokens.length;
-    S.selectedGen = null;
+    const specKeys = Object.keys(res.tokens[0]?.specs || {});
+    let autoKey = specKeyForSelection();
+    if (!specKeys.includes(autoKey)) autoKey = specKeys[0] || null;
+    S.selectedGen = res.tokens.length ? { i: res.tokens.length - 1, specKey: autoKey } : null;
     $("genStopBadge").textContent = res.stop_reason || "";
     renderGeneration();
     await renderGenerationCharts();
@@ -2370,7 +2561,11 @@ function renderGeneration() {
     ["Score mean", g.scoring_available ? fmtNum(o.score_mean, 4) : "–"],
     ["Score max", g.scoring_available ? fmtNum(o.score_max, 4) : "–"],
     ["unsichere Tokens", g.scoring_available ? o.uncertain_tokens : "–"],
-    ["Scoring", g.scoring_available ? "verfügbar" : "noch nicht verfügbar"],
+    ["Scoring", g.scoring_available
+      ? (g.scoring_source === "live"
+        ? `Live · Step ${g.scoring_meta?.checkpoint_step ?? "?"} · ${g.scoring_meta?.sample_tokens ?? "?"} Tokens`
+        : "Volle Artefakte")
+      : "noch nicht verfügbar"],
     ["Prompt", g.prompt_text],
     ["Generiert", g.generated_text],
   ].map(([k, v]) => `<div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(String(v ?? "–"))}</div>`).join("");
@@ -2402,6 +2597,7 @@ function renderGeneration() {
 
   renderGenTable();
   renderGenFormula();
+  renderGenAllLayers();
 }
 
 async function renderGenerationCharts() {

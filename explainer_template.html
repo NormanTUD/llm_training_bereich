@@ -109,8 +109,8 @@ let sparks = [];
 let lastTokenIndex = -1;
 let tokenPulse = 0;
 
-const DURATION = 8600;
-const HOLD = 900;
+const DURATION = 8.6;
+const HOLD = 0.9;
 const PALETTE = [175, 190, 205, 220, 245, 265, 285, 305, 325, 155, 135];
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const lerp = (a, b, u) => a + (b - a) * u;
@@ -404,7 +404,7 @@ function update(dt, time) {
       t = clamp(t + step, 0, 1);
       if (t >= 1) {
         t = 1;
-        holdUntil = time + HOLD / 1000;
+        holdUntil = time + HOLD;
         const layer = layers[currentLayer];
         if (layer?.traj?.length) {
           const cur = layer.traj[layer.traj.length - 1];
@@ -458,10 +458,11 @@ function drawSparks() {
   ctx.restore();
 }
 
-function render(time) {
+function render(timeMs) {
   requestAnimationFrame(render);
   try {
-    const dt = Math.min(0.05, (time - lastTime) / 1000 || 0);
+    const time = timeMs / 1000;
+    const dt = Math.min(0.05, time - lastTime || 0);
     lastTime = time;
     update(dt, time);
     ctx.clearRect(0, 0, W, H);
@@ -486,7 +487,7 @@ playBtn.addEventListener("click", () => {
   playing = !playing;
   playBtn.classList.toggle("playing", playing);
   if (playing) {
-    lastTime = performance.now();
+    lastTime = performance.now() / 1000;
     holdUntil = 0;
     if (t >= 1) t = 0;
   }
@@ -510,7 +511,7 @@ resize();
 playBtn.classList.add("playing");
 requestAnimationFrame(render);
 setInterval(() => {
-  if (performance.now() - lastTime > 250) {
+  if (performance.now() / 1000 - lastTime > 0.25) {
     render(performance.now());
   }
 }, 100);

@@ -54,21 +54,29 @@ einfach mit `python3` ausführen kannst.
   und Modul, Modell-/AdamW-Speicher, Kontext, Vokabular, Weight Tying, grobe
   Forward-FLOPs pro Token und KV-Cache-Größe — auch live für den aktuellen
   Formular-Entwurf, ohne Training.
-- **Satz-Trainingsnähe im Generator:** Modell-Likelihood (Lehrer-Zwang und
-  generierte Tokens), kalibriert gegen Trainingsfenster, plus Feature-Space-
-  Nähe, Coverage, exakter Trainingstext-Treffer und eine gemeinsame
-  „Trainingsnähe“ mit Einzelwerten pro Prompt/Generierung/Gesamt.
+- **Voronoi-Feature-Space:** Alle Trainings-Residualpunkte sind exakte Seeds.
+  Für jeden Token wird der nächste echte Trainingspunkt, die Distanz, das
+  Distanz-Perzentil und das Seed-Token berechnet. Zusätzlich gibt es pro Layer
+  grobe k-Means-Regionen für Belegung, Hit/Unhit und Dichte.
+- **Generator-Trainingsnähe:** Pro Prompt/Generierung/Gesamt werden
+  NN-Perzentil, Distanz zum Kern, getroffene Regionen, Zellanteil,
+  Coarse-p_cell und Hit-Raten pro Layer angezeigt. Die Modell-Likelihood bleibt
+  als sekundäre Information.
+- **3D-Explainer:** Eine wortlose, interaktive 3D-Bubble-Animation mit 50
+  fiktiven Kernen, transparenter Tiefe, Frequenzfarbe und Seeds.
 - GUI:
   - Pipeline-Fortschritt und Logs
   - actionable Readiness-Meldungen (Titel, Grund, nächste Aktion)
   - Daten-/Tokenizer-Ansicht
   - Loss-Kurven
-  - PCA-Scatter mit Dichte, Voronoi und Trajektorie
-  - reale 2D-Dimensionsschnitte
+  - Voronoi-Tab mit exakter Punkt-Voronoi + k-Means-Regionen
+  - PCA-Scatter mit Dichte, Voronoi, Seeds und Generator-Trajektorie
+  - Hit/Unhit-Heatmap pro Layer und Regionen-Tabelle
+  - reale 2D-Dimensionsschnitte mit Live-Update
   - Cluster-Belegung, Sweep-Kurve, Dimensionsstatistik
   - Token-Inspector mit eingesetzten Zahlen und Temml-Formeln
   - Generator: Prompt analysieren oder Token für Token vervollständigen
-  - Score-Heatmap (Tokens × Layer/Spaces) und Token-Tabelle
+  - Score-Heatmap, All-Layer-Tabelle und Voronoi-Trace pro Layer
 
 ## Schnellstart
 
@@ -220,7 +228,9 @@ Die Pipeline hat diese Stages:
    Distanzverteilung, kNN-Kalibrierung.
 6. **Cluster**: Grid/Voronoi/k-Means für jeden Space/Layer.
 7. **Metriken**: Novelty-Scores für eine Trainingsstichprobe und den Holdout.
-8. **Bereit**: GUI und Generator können geladen werden.
+8. **Voronoi**: Exakte Punkt-Seeds für alle Trainings-Residualpunkte plus grobe
+   k-Means-Regionen pro Residual-Layer, inkl. Occupancy und Distanzverteilung.
+9. **Bereit**: GUI, Generator und Voronoi-Analyse können geladen werden.
 
 Jeder Schritt wird im Pipeline-Tab live angezeigt. Logs stehen in
 `runs/default/pipeline.log`.
@@ -573,38 +583,47 @@ p = \operatorname{softmax}(z/T)
 Das ergänzt die Feature-Space-Novelty um die Unsicherheit des Modells über das
 nächste Token.
 
-### Satz-Trainingsnähe
+### Voronoi-Trainingsnähe
 
-Für den Prompt und die Generierung werden die Token-Wahrscheinlichkeiten
-(Lehrer-Zwang bzw. rohe Modellwahrscheinlichkeit der generierten Tokens)
-zusammengefasst:
+Die primäre Metrik ist der Abstand zu echten Trainingspunkten im vollen
+Residualraum. Für einen Token \(x\) im Layer \(\ell\):
 
 ```math
-\overline{\log p} = \frac{1}{T}\sum_{t=1}^{T}\log p_\theta(x_t\mid x_{<t}),
+d_{\mathrm{nn}}(x)=\min_{s\in\mathcal{S}_\ell}\lVert x-s\rVert_2,
 \qquad
-\mathrm{PPL}=\exp(-\overline{\log p})
+p_{\mathrm{nn}}(x)=\frac{1}{|\mathcal{C}_\ell|}\sum_{i\in\mathcal{C}_\ell}\mathbf{1}[d_{\mathrm{nn}}(x_i)\le d_{\mathrm{nn}}(x)]
 ```
 
-Die Modell-Likelihood wird gegen die mittleren Log-Wahrscheinlichkeiten von
-Trainingsfenstern kalibriert:
+Dabei ist \(\mathcal{S}_\ell\) die Menge aller Trainings-Residualpunkte im
+Layer; jeder Trainingspunkt ist ein exakter Voronoi-Kern. \(p_{\mathrm{nn}}\)
+wird gegen eine Stichprobe von Trainingspunkten kalibriert.
+
+Zusätzlich gibt es pro Layer grobe k-Means-Regionen mit Zentren \(c_j\):
 
 ```math
-p_{\text{likelihood}}(s)=\frac{1}{N}\sum_{i=1}^{N}\mathbf{1}[\ell_i\le\ell(s)]
+a(x)=\arg\min_j\lVert x-c_j\rVert_2,
+\qquad
+p_{\mathrm{cell}}(x)=\text{Perzentil der Distanz in Region }a(x)
 ```
 
-Feature-Nähe und gemeinsame Trainingsnähe:
+Die gemeinsame Trainingsnähe (0 = fern, 1 = nah) ist:
 
 ```math
-\text{feature\_likeness}=0.5\,(1-\overline{S})+0.5\,\mathrm{cov}
+\text{train\_likeness}
+=0.6\,(1-\overline{p_{\mathrm{nn}}})
++0.4\,(1-\overline{p_{\mathrm{cell}}})
 ```
+
+Pro Layer wird zusätzlich die Hit-Rate der groben Regionen ausgegeben:
 
 ```math
-\text{train\_likeness}=0.5\,\text{feature\_likeness}+0.5\,p_{\text{likelihood}}
+H_\ell=\frac{\left|\{j:\text{Region }j\text{ von der Generierung getroffen}\}\right|}{k_\ell}
 ```
 
-Zusätzlich wird geprüft, ob der Prompt wörtlich im bereinigten Trainingstext
-vorkommt; wenn ja, zeigt die GUI den Textausschnitt. Der große Score bezieht
-sich auf den Prompt, die Tabelle zeigt Prompt, Generierung und Gesamt getrennt.
+Der große Score bezieht sich auf den Prompt, die Tabelle zeigt Prompt,
+Generierung und Gesamt getrennt. Die Modell-Likelihood (PPL) wird nur noch als
+sekundäre Information angezeigt; exakte Texttreffer sind nicht Teil der
+Feature-Space-Metrik.
 
 ## GUI
 
@@ -643,8 +662,9 @@ Textauszug.
 
 - Space/Layer wählen.
 - Cluster-Modus und `n_bins`/`K` wählen.
-- „Cluster neu berechnen“ baut Cluster + Metriken für den neuen Modus.
-- „Ansicht neu laden“ lädt nur die Darstellung.
+- Alle Sicht-Controls (Space, Layer, Farbe, Sample, PCA/3D, Rohdimensionen)
+  aktualisieren live. Schwere Cluster-/Metrik-Änderungen laufen debounced im
+  Hintergrund; die alte Ansicht bleibt bis zur neuen Antwort sichtbar.
 - Scatter:
   - Hintergrundpunkte: Train (blau) / Val (gelb)
   - Punkte mit Metriken: nach Wunsch nach Split, Score, Coverage, Cluster oder
@@ -660,10 +680,26 @@ Textauszug.
 - 3D-PCA: Checkbox im Feature-Space-Tab; mit der Maus ziehen zum Drehen.
   Voronoi und Dichte werden nur in 2D gerendert, die 3D-Ansicht zeigt die
   ersten drei PCA-Koordinaten als Punktewolke mit Trajektorie.
-- Reale Dimensionsschnitte: zwei Rohdimensionen als Scatter.
+- Reale Dimensionsschnitte: zwei Rohdimensionen als Scatter; Änderungen an
+  `Dim X`/`Dim Y` aktualisieren den Plot sofort (debounced), ohne Button.
 - Token-Inspector: klick auf einen Punkt. Zeigt Token, Cluster, Coverage,
   alle Score-Komponenten, PCA-Koordinaten und die Formel mit eingesetzten
   Zahlen.
+
+### Voronoi
+
+- Residual-Layer, `k` Regionen, Punktzahl und Färbung live umschaltbar.
+- PCA-Scatter zeigt Trainingspunkte, grobe k-Means-Voronoi-Zellen, exakte
+  Seeds und die Generator-Trajektorie.
+- **Exakte Punkt-Voronoi:** Jeder Trainingspunkt ist ein Seed; angezeigt werden
+  nächster Trainingspunkt, Distanz, NN-Perzentil und Seed-Token.
+- **Grobe k-Means-Regionen:** Belegung, Zellanteil, Radius, mittlere Distanz,
+  `p_cell` und Hit/Unhit.
+- **Hit/Unhit-Heatmap:** alle Residual-Layer × Regionen; Blau = Training,
+  Grün = von der Generierung getroffen, Grau = unbelegt.
+- **Regionen-Tabelle:** Trainings-Count, Anteil, Radius, mittlere Distanz,
+  Generation-Treffer.
+- **Seed-Tabelle:** die tatsächlichen nächsten Trainingspunkte der Generierung.
 
 ### Generator
 
@@ -683,13 +719,27 @@ Textauszug.
   inklusive Hintergrund und Voronoi.
 - Token-Tabelle: aggregierter Score plus Details für den gewählten Space/Layer.
 - Formel-Panel: eingesetzte Zahlen für das ausgewählte Token.
-- **Trainingsnähe des Satzes:** großer Score für den Prompt (bzw. Gesamt ohne
-  Prompt), Tabelle mit Prompt/Generiert/Gesamt, Modell-Likelihood-Perzentil,
-  GeoProb, Perplexität, Feature-Nähe, Coverage, Novelty und exaktem
-  Trainingstext-Treffer inklusive Textausschnitt. Die Modell-Likelihood wird
-  gegen Trainingsfenster kalibriert; bei kleinen/untrainierten Modellen ist
-  das Perzentil nur eingeschränkt aussagekräftig. Feature-Nähe und exakter
-  Treffer bleiben davon unabhängig.
+- **Trainingsnähe des Satzes (Voronoi):** großer Score für den Prompt (bzw.
+  Gesamt ohne Prompt), Tabelle mit Prompt/Generiert/Gesamt: Trainingsnähe,
+  NN-Perzentil mean/max, `d_nn`, Coarse-`p_cell`, Zellanteil, besuchte Regionen
+  und Tokenzahl. Die Modell-Likelihood (PPL) wird nur sekundär angezeigt.
+- **Voronoi pro Layer:** Heatmap der getroffenen Regionen pro Residual-Layer
+  plus Tabelle mit Hit-Rate, Unhit, NN-Perzentil, Coarse-`p_cell`, Zellanteil
+  und Anzahl exakter Seeds.
+- **All-Layer-Tabelle:** zusätzlich Voro-Region, `d_nn`, `p_nn`, Zellanteil,
+  Voro-`p_cell` und Seed-Token.
+
+### Explainer
+
+- **`explainer.html`**: wortlose, interaktive 3D-Visualisierung auf fiktiven
+  Daten. 50 transparente Bubbles mit je einem leuchtenden Seed, Frequenzfarbe
+  und -größe, Tiefensortierung, Auto-Rotation, Maus-Drag, Zoom und einer
+  animierten Query-Trajektorie. Keine externen Abhängigkeiten.
+- **`explainer_real.html`**: optionale 2D-Version mit echten Daten aus einem
+  Run (Punkte, Voronoi-Regionen, Generator-Trajektorie).
+- **`make_explainer.py`**: erzeugt `explainer_real.html` aus einem laufenden
+  Server; das 3D-Bubble-Explainer bleibt unberührt.
+- Im Pipeline-Tab öffnet der Button **„Explainer“** die 3D-Version.
 
 ### Formeln & Methodik
 
@@ -731,6 +781,14 @@ Wichtige Felder:
 | `live.sample_tokens` | Token-Fenster für automatische Live-Builds |
 | `live.auto_every_checkpoint` | jeder N-te Checkpoint startet einen Build |
 | `live.keep_builds` | wie viele Live-Build-Verzeichnisse behalten werden |
+| `voronoi.enabled` | exakte Punkt-Voronoi + k-Means-Regionen bauen |
+| `voronoi.k_per_layer` | grobe k-Means-Regionen pro Residual-Layer |
+| `voronoi.k_overrides` | per-Layer-Overrides für k |
+| `voronoi.kmeans_sample` | Stichprobe zum Fitten der k-Means-Regionen |
+| `voronoi.kmeans_iterations` | k-Means-Iterationen |
+| `voronoi.exact_calibration_samples` | Stichprobe für NN-Perzentile |
+| `voronoi.exact_knn_k` | k für Seed-Dichte |
+| `voronoi.build_full` / `build_live` | Voronoi auf vollen Daten / Live-Sample |
 
 Wenn du im GUI-Editor Modell-/Daten-/Aktivierungsfelder änderst, startet die
 Pipeline neu (und trainiert ggf. neu). Reine Cluster-/Metrik-Änderungen werden
@@ -803,6 +861,14 @@ abwählen.
 
 ## Caveats und Grenzen
 
+- **Exakte Punkt-Voronoi vs. Regionen.** Jeder Trainingspunkt ist ein exakter
+  Seed; die Occupancy einer exakten Einzelzelle ist deshalb meist 1. Für
+  „wie oft besucht / Hit-Unhit“ ist die grobe k-Means-Ebene gedacht. Distanz
+  und NN-Perzentil nutzen die exakten Punkte.
+- **PCA ist nur die Darstellung.** Distanzen und Regionen werden im vollen
+  Residualraum berechnet; die 2D-Voronoi-Flächen sind eine Projektion.
+- **Hit/Unhit hängt von k ab.** Eine andere Anzahl k-Means-Regionen ergibt
+  andere Regionen und andere Hit-Raten.
 - **Full-Space-Grid explodiert.** Das ist mathematisch korrekt, aber für
   „Regionen“ oft unbrauchbar. Nutze `pca`, `pq` oder `kmeans`, wenn du kompakte
   Cluster willst.
@@ -917,6 +983,7 @@ zarathustra_lab/
   activations.py            Aktivierungsextraktion
   stats.py                  Dimensionstats, PCA, globale Distanz, kNN
   clustering.py             Full/PCA/PQ/k-Means, Voronoi, Sweep
+  voronoi.py                Exakte Punkt-Seeds + k-Means-Regionen, Hit/Unhit
   metrics.py                Novelty-Scores, Metrik-Artefakte
   pipeline.py               Orchestrierung, Runtime, Generator
   server.py                 Lokaler HTTP-Server + JSON-API
@@ -927,6 +994,10 @@ static/
   style.css                 Dark Theme
   vendor/temml.min.js       Offline-Formelrendering
 config.example.json         Alle Defaults
+explainer.html              3D-Bubble-Explainer (fiktive Daten, offline)
+explainer_real.html         optionale 2D-Version mit echten Run-Daten
+explainer_template.html     Template für echte Daten
+make_explainer.py           erzeugt explainer_real.html aus einem Run
 README.md
 ```
 

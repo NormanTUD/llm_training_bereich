@@ -3,7 +3,7 @@
 
 Example:
     python3 make_explainer.py --base-url http://127.0.0.1:8765 \
-        --out explainer.html
+        --out explainer_real.html
 """
 
 from __future__ import annotations
@@ -44,7 +44,7 @@ def main() -> None:
     parser.add_argument("--sample", type=int, default=1600)
     parser.add_argument("--points", type=int, default=1600)
     parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--out", default="explainer.html")
+    parser.add_argument("--out", default="explainer_real.html")
     parser.add_argument("--template", default="explainer_template.html")
     args = parser.parse_args()
 

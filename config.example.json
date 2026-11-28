@@ -18,6 +18,9 @@
     "max_chars": 0,
     "spotlight_text": "Der Mensch ist ein Seil,",
     "spotlight_repeats": 50,
+    "use_training_context": true,
+    "min_context_chars": 8,
+    "min_context_tokens": 4,
     "seed": 42
   },
   "tokenizer": {
@@ -122,10 +125,29 @@
     "include_val": true,
     "keep_builds": 2
   },
+  "voronoi": {
+    "enabled": true,
+    "spaces": [
+      "residual",
+      "mlp"
+    ],
+    "k_per_layer": 64,
+    "k_overrides": {},
+    "kmeans_sample": 12000,
+    "kmeans_iterations": 20,
+    "exact_calibration_samples": 160,
+    "exact_knn_k": 10,
+    "coverage_knn_factor": 1.0,
+    "coverage_pcell_threshold": 0.95,
+    "coverage_radius_factor": 1.0,
+    "build_full": true,
+    "build_live": true,
+    "viz_sample": 6000
+  },
   "server": {
     "host": "127.0.0.1",
     "port": 8765,
     "open_browser": true
   },
-  "_revision": 3
+  "_revision": 6
 }

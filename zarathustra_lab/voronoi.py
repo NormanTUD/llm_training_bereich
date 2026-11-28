@@ -277,11 +277,11 @@ class VoronoiLayer:
                 if calib.size
                 else None
             )
-            ratio = (
-                float(dmin / density["seed_knn_distance"])
-                if density.get("seed_knn_distance")
-                else None
-            )
+            ratio = None
+            if float(dmin) <= 1e-6:
+                ratio = 0.0
+            elif density.get("seed_knn_distance"):
+                ratio = float(dmin / density["seed_knn_distance"])
             out.append(
                 {
                     "d_nn": float(dmin),

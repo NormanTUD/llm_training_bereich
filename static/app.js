@@ -3299,14 +3299,19 @@ function renderGenAllLayers() {
       <td class="num">${exact.nn_percentile == null ? "–" : fmtPct(exact.nn_percentile)}</td>
       <td class="num">${fmtPct(coarse.cell_fraction)}</td>
       <td class="num">${fmtNum(coarse.p_cell, 3)}</td>
+      <td>${exact.covered_exact ? "ja" : "nein"}</td>
+      <td class="num">${fmtNum(exact.coverage_ratio, 3)}</td>
+      <td class="num">${exact.coverage_ratio == null ? "–" : fmtNum(Math.max(0, exact.coverage_ratio - 1), 3)}</td>
+      <td>${coarse.covered_coarse ? "ja" : "nein"}</td>
       <td>${escapeHtml(exact.seed_token ?? "–")}</td>
     </tr>`;
   }).join("");
   table.innerHTML = `
     <thead><tr>
-      <th>Layer/Space</th><th>Cluster</th><th>n_cell</th><th>Anteil</th><th>Coverage</th>
+      <th>Layer/Space</th><th>Cluster</th><th>n_cell</th><th>Anteil</th><th>Grid-Coverage</th>
       <th>Dist</th><th>p_cell</th><th>p_global</th><th>p_knn</th><th>Range</th><th>Score</th>
-      <th>Voro-Region</th><th>d_nn</th><th>p_nn</th><th>Zellanteil</th><th>Voro p_cell</th><th>Seed</th>
+      <th>Voro-Region</th><th>d_nn</th><th>p_nn</th><th>Zellanteil</th><th>Voro p_cell</th>
+      <th>Voro exakt</th><th>r=d_nn/seed</th><th>Gap</th><th>Voro coarse</th><th>Seed</th>
     </tr></thead>
     <tbody>${rows}</tbody>`;
 }
@@ -3466,7 +3471,8 @@ function renderSentenceLikeness(g) {
     $("sentenceScore").style.color = scoreColor(score);
     $("sentenceProgress").style.width = `${100 * score}%`;
   }
-  $("sentenceLabel").textContent = `${s.risk_label || s.train_likeness_label || ""} · Bezug: ${s.train_likeness_scope === "prompt" ? "Prompt" : "Gesamt"}`
+  const scopeLabel = s.train_likeness_scope === "generated" ? "Generiert" : s.train_likeness_scope === "prompt" ? "Prompt" : "Gesamt";
+  $("sentenceLabel").textContent = `${s.risk_label || s.train_likeness_label || ""} · Bezug: ${scopeLabel}`
     + (risk == null ? "" : ` · Risiko ${fmtPct(risk)}`);
   const ctx = g.context || {};
   $("sentenceMatch").textContent =

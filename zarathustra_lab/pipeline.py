@@ -259,6 +259,10 @@ class Runtime:
         self.live_voronoi_analyzer: Optional[VoronoiAnalyzer] = None
         self._training_text_norm: Optional[str] = None
         self._paragraphs: Optional[List[str]] = None
+        self._full_text: Optional[str] = None
+        self._full_encoding: Any = None
+        self._context_record_cache: Dict[str, List[Dict[str, Any]]] = {}
+        self._activation_arrays: Dict[Tuple[str, int], Any] = {}
         self._likelihood_cache: Dict[str, Dict[str, Any]] = {}
         self.activation_index: Dict[str, Any] = {}
         self.stats_index: Dict[str, Any] = {}
@@ -371,7 +375,8 @@ class Runtime:
         layers = [
             s
             for s in src["analyzer"].layers()
-            if space is None or str(s.get("space")) == space
+            if str(s.get("space")) in self.config.voronoi.spaces
+            and (space is None or str(s.get("space")) == space)
         ]
         layers = sorted(
             layers,
@@ -829,6 +834,13 @@ class Runtime:
             self.model_ready = False
             self.voronoi_index = {}
             self.voronoi_analyzer = None
+            self._activation_arrays.clear()
+            self._context_record_cache.clear()
+            self._likelihood_cache.clear()
+            self._paragraphs = None
+            self._full_text = None
+            self._full_encoding = None
+            self._training_text_norm = None
             self.stopped = False
             self.stop_requested = False
             self.stop_event.clear()
@@ -1393,6 +1405,9 @@ class Runtime:
             self.model_step = int(payload.get("step") or sidecar.get("step") or 0)
             self.model_val_loss = payload.get("val_loss", sidecar.get("val_loss"))
             self.model_source = str(path)
+        self._activation_arrays.clear()
+        self._context_record_cache.clear()
+        self._likelihood_cache.clear()
         with self.live_lock:
             self.live_config = None
             self.live_scorer = None
@@ -1597,7 +1612,15 @@ class Runtime:
             "meta": dict(self.live_meta),
         }
         vsrc = self._active_voronoi()
-        vspecs = vsrc["analyzer"].layers() if vsrc else []
+        vspecs = (
+            [
+                s
+                for s in vsrc["analyzer"].layers()
+                if str(s.get("space")) in self.config.voronoi.spaces
+            ]
+            if vsrc
+            else []
+        )
         snap["voronoi"] = {
             "source": vsrc["name"] if vsrc else None,
             "layers": len(vspecs),
@@ -2151,61 +2174,166 @@ class Runtime:
         self._paragraphs = [str(p) for p in paragraphs]
         return self._paragraphs
 
+    def _get_full_text(self) -> str:
+        if self._full_text is not None:
+            return self._full_text
+        path = Path(self.config.data.text_path)
+        if path.exists():
+            text = path.read_text(encoding="utf-8")
+        else:
+            text = "\n\n".join(self._get_paragraphs())
+        self._full_text = text
+        return text
+
+    def _get_full_encoding(self):
+        if self._full_encoding is None:
+            self._full_encoding = self.tokenizer.encode(
+                self._get_full_text(), add_special_tokens=False
+            )
+        return self._full_encoding
+
+    def _paragraph_for_char(self, idx: int) -> int:
+        pos = 0
+        for pi, paragraph in enumerate(self._get_paragraphs()):
+            nxt = pos + len(paragraph)
+            if pos <= idx <= nxt:
+                return pi
+            pos = nxt + 2
+        return -1
+
     def _training_context(self, prompt: str) -> Dict[str, Any]:
-        """Find a prompt inside the book and use its original paragraph context."""
+        """Find the prompt in the exact training token sequence."""
         prompt = prompt or ""
         min_chars = int(self.config.data.min_context_chars)
         min_tokens = int(self.config.data.min_context_tokens)
         if len(prompt.strip()) < min_chars:
             return {"found": False, "reason": "prompt zu kurz"}
-        best: Optional[Dict[str, Any]] = None
-        for pi, paragraph in enumerate(self._get_paragraphs()):
-            hay = paragraph
-            needle = prompt
-            normalized = False
-            found = hay.find(needle)
-            if found < 0:
-                hay = re.sub(r"\s+", " ", paragraph).strip()
-                needle = re.sub(r"\s+", " ", prompt).strip()
-                normalized = True
-                if len(needle) < min_chars:
-                    continue
-                found = hay.find(needle)
-            if found < 0:
-                continue
-            encoding = self.tokenizer.encode(hay, add_special_tokens=False)
-            ids = [int(i) for i in encoding.ids]
-            offsets = list(encoding.offsets)
-            end_char = found + len(needle)
-            token_idxs = [
-                i for i, (start, end) in enumerate(offsets) if end > found and start < end_char
-            ]
-            if not token_idxs:
-                continue
-            start_tok = min(token_idxs)
-            end_tok = max(token_idxs) + 1
-            prompt_ids = ids[start_tok:end_tok]
-            prefix_ids = ids[:start_tok]
-            if len(prompt_ids) < min_tokens:
-                continue
-            excerpt = hay[max(0, found - 80) : min(len(hay), end_char + 120)]
-            candidate = {
-                "found": True,
-                "paragraph_index": pi,
-                "normalized": normalized,
-                "prompt_tokens": len(prompt_ids),
-                "prefix_tokens": len(prefix_ids),
-                "prompt_ids": prompt_ids,
-                "prefix_ids": prefix_ids,
-                "excerpt": excerpt,
-                "score": len(prefix_ids),
-            }
-            if best is None or candidate["score"] > best["score"]:
-                best = candidate
-        if best is None:
-            return {"found": False, "reason": "nicht im Trainingstext gefunden"}
-        best.pop("score", None)
-        return best
+        token_data = self.token_data or load_token_data(self.config)
+        tokens = np.asarray(token_data["tokens"], dtype=np.int64)
+        prompt_ids = self.tokenizer.encode(prompt, add_special_tokens=False).ids
+        prompt_ids = [int(i) for i in prompt_ids]
+        if len(prompt_ids) < min_tokens:
+            return {"found": False, "reason": "zu wenige Tokens"}
+        needle = np.asarray(prompt_ids, dtype=np.int64)
+        candidates = np.flatnonzero(tokens == needle[0])
+        found_start = -1
+        for pos in candidates:
+            pos = int(pos)
+            if pos + len(needle) <= len(tokens) and np.array_equal(
+                tokens[pos : pos + len(needle)], needle
+            ):
+                found_start = pos
+                break
+        if found_start < 0:
+            return {"found": False, "reason": "nicht in den Trainingstokens gefunden"}
+        found_end = found_start + len(needle)
+        paragraph_ids = token_data.get("paragraph_ids")
+        paragraph_index = -1
+        if paragraph_ids is not None:
+            for i in range(found_start, found_end):
+                pid = int(paragraph_ids[i])
+                if pid >= 0:
+                    paragraph_index = pid
+                    break
+        paragraphs = self._get_paragraphs()
+        if 0 <= paragraph_index < len(paragraphs):
+            excerpt = paragraphs[paragraph_index][:400]
+        else:
+            excerpt = " ".join(
+                decode_token(self.tokenizer, int(t))
+                for t in tokens[max(0, found_start - 12) : min(len(tokens), found_end + 24)]
+            )
+        return {
+            "found": True,
+            "paragraph_index": int(paragraph_index),
+            "normalized": False,
+            "prompt_tokens": len(prompt_ids),
+            "prefix_tokens": int(found_start),
+            "prompt_ids": prompt_ids,
+            "start_tok": int(found_start),
+            "end_tok": int(found_end),
+            "excerpt": excerpt,
+        }
+
+    def _stored_prompt_records(
+        self,
+        context_info: Dict[str, Any],
+        all_ids: List[int],
+        ctx: int,
+        model,
+        specs: List[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        token_data = self.token_data or load_token_data(self.config)
+        tokens = np.asarray(token_data["tokens"], dtype=np.int64)
+        start = int(context_info["start_tok"])
+        end = int(context_info["end_tok"])
+        logits_spec = None
+        for spec in specs:
+            if str(spec.get("space")) == "logits":
+                if logits_spec is None or int(spec["layer"]) > int(logits_spec["layer"]):
+                    logits_spec = spec
+        logits_X = None
+        if logits_spec is not None:
+            key = (str(logits_spec["space"]), int(logits_spec["layer"]))
+            if key not in self._activation_arrays:
+                self._activation_arrays[key] = load_activation(
+                    self.config, key[0], key[1], mmap_mode="r"
+                )
+            logits_X = self._activation_arrays[key]
+        fallback_logits = None
+        if logits_X is None:
+            window = all_ids[-ctx:]
+            x = torch.as_tensor(window, dtype=torch.long, device=self.device).unsqueeze(0)
+            with torch.inference_mode():
+                fallback_logits = model(x)[0].detach().float().cpu().numpy()
+        records: List[Dict[str, Any]] = []
+        for offset, global_pos in enumerate(range(start, end)):
+            vectors: Dict[Tuple[str, int], np.ndarray] = {}
+            for spec in specs:
+                key = (str(spec["space"]), int(spec["layer"]))
+                if key not in self._activation_arrays:
+                    self._activation_arrays[key] = load_activation(
+                        self.config, key[0], key[1], mmap_mode="r"
+                    )
+                vectors[key] = np.asarray(
+                    self._activation_arrays[key][global_pos], dtype=np.float32
+                )
+            token_id = int(tokens[global_pos])
+            token_prob = None
+            token_logprob = None
+            meta: Dict[str, Any] = {}
+            row = None
+            if logits_X is not None and global_pos > 0:
+                row = np.asarray(logits_X[global_pos - 1], dtype=np.float32)
+            elif fallback_logits is not None:
+                local = global_pos - (len(all_ids) - len(all_ids[-ctx:]))
+                if local > 0:
+                    row = fallback_logits[0, local - 1]
+            if row is not None:
+                shifted = row.astype(np.float64)
+                shifted -= np.max(shifted)
+                probs = np.exp(shifted)
+                probs /= probs.sum()
+                token_prob = float(probs[token_id])
+                token_logprob = float(np.log(max(token_prob, 1e-12)))
+                meta = self._logits_meta(row, 1.0, 5)
+                next_id = int(tokens[global_pos + 1]) if global_pos + 1 < len(tokens) else None
+                if next_id is not None:
+                    meta["actual_next_prob"] = float(probs[next_id])
+                    meta["actual_next_token_id"] = next_id
+                    meta["actual_next_token"] = decode_token(self.tokenizer, next_id)
+            records.append(
+                {
+                    "position": offset + 1,
+                    "token_id": token_id,
+                    "vectors": vectors,
+                    "sampling": meta,
+                    "token_prob": token_prob,
+                    "token_logprob": token_logprob,
+                    "kind": "prompt",
+                }
+            )
+        return records
 
     def _exact_training_match(self, prompt: str) -> Dict[str, Any]:
         needle = re.sub(r"\s+", " ", prompt or "").strip()
@@ -2559,7 +2687,11 @@ class Runtime:
         analyzer = src["analyzer"]
         order = {s: i for i, s in enumerate(self.config.voronoi.spaces)}
         specs = sorted(
-            analyzer.layers(),
+            [
+                s
+                for s in analyzer.layers()
+                if str(s.get("space")) in self.config.voronoi.spaces
+            ],
             key=lambda s: (order.get(str(s.get("space")), 99), int(s.get("layer", 0))),
         )
         layers_out: Dict[str, Any] = {}
@@ -2635,6 +2767,17 @@ class Runtime:
                 for r in results
                 if r["exact"].get("seed_knn_distance") is not None
             ]
+            cov_exact_vals = [
+                1.0 if r["exact"].get("covered_exact") else 0.0 for r in results
+            ]
+            cov_coarse_vals = [
+                1.0 if r["coarse"].get("covered_coarse") else 0.0 for r in results
+            ]
+            gap_vals = [
+                max(0.0, float(r["exact"]["coverage_ratio"]) - 1.0)
+                for r in results
+                if r["exact"].get("coverage_ratio") is not None
+            ]
             layers_out[f"{space}:L{layer}"] = {
                 "space": space,
                 "layer": layer,
@@ -2655,6 +2798,10 @@ class Runtime:
                 "cell_fraction_mean": float(np.mean(cell_frac_vals)) if cell_frac_vals else None,
                 "n_within_2d_mean": float(np.mean(n2_vals)) if n2_vals else None,
                 "seed_knn_distance_mean": float(np.mean(seed_knn_vals)) if seed_knn_vals else None,
+                "coverage_exact": float(np.mean(cov_exact_vals)) if cov_exact_vals else None,
+                "coverage_coarse": float(np.mean(cov_coarse_vals)) if cov_coarse_vals else None,
+                "gap_ratio_mean": float(np.mean(gap_vals)) if gap_vals else None,
+                "gap_ratio_max": float(np.max(gap_vals)) if gap_vals else None,
             }
         summary = self._voronoi_sentence_summary(out_tokens, layers_out)
         return {
@@ -2728,7 +2875,10 @@ class Runtime:
         }
 
     def _merge_risk(
-        self, sentence: Dict[str, Any], voronoi: Dict[str, Any]
+        self,
+        sentence: Dict[str, Any],
+        voronoi: Dict[str, Any],
+        context_info: Optional[Dict[str, Any]] = None,
     ) -> None:
         summary = voronoi.get("summary") or {}
 
@@ -2743,7 +2893,12 @@ class Runtime:
                 return "hohes Risiko / untypisch"
             return "halluzinationsverdächtig"
 
-        selected = "prompt" if (sentence.get("prompt") or {}).get("n_tokens", 0) > 0 else "overall"
+        if (sentence.get("generated") or {}).get("n_tokens", 0) > 0:
+            selected = "generated"
+        elif (sentence.get("prompt") or {}).get("n_tokens", 0) > 0:
+            selected = "prompt"
+        else:
+            selected = "overall"
         for seg_name in ("prompt", "generated", "overall"):
             seg = sentence.get(seg_name)
             if not isinstance(seg, dict):
@@ -2759,7 +2914,16 @@ class Runtime:
                     1.0, float(gap or 0.0)
                 )
             model_risk = None if model_p is None else 1.0 - float(model_p)
-            if coverage_risk is not None and model_risk is not None:
+            no_generated = (sentence.get("generated") or {}).get("n_tokens", 0) == 0
+            aligned_prompt = bool(
+                context_info
+                and context_info.get("found")
+                and (seg_name == "prompt" or (seg_name == "overall" and no_generated))
+            )
+            if aligned_prompt and coverage_risk is not None:
+                # Exact training text: feature coverage is the primary evidence.
+                risk = coverage_risk
+            elif coverage_risk is not None and model_risk is not None:
                 risk = 0.5 * coverage_risk + 0.5 * model_risk
             elif coverage_risk is not None:
                 risk = coverage_risk
@@ -2788,9 +2952,15 @@ class Runtime:
                 }
             )
             summary[seg_name] = vs
-        top_risk = (sentence.get(selected) or {}).get("hallucination_risk")
+        segment_risks = [
+            seg.get("hallucination_risk")
+            for seg in (sentence.get("prompt"), sentence.get("generated"), sentence.get("overall"))
+            if isinstance(seg, dict) and seg.get("hallucination_risk") is not None
+        ]
+        top_risk = max(float(v) for v in segment_risks) if segment_risks else None
+        selected = "overall"
         label = risk_label(top_risk)
-        coverage = (sentence.get(selected) or {}).get("coverage_exact")
+        coverage = (sentence.get("overall") or {}).get("coverage_exact")
         sentence["feature_coverage_exact"] = coverage
         sentence["hallucination_risk"] = top_risk
         sentence["risk_label"] = label
@@ -2811,8 +2981,10 @@ class Runtime:
         sentence["explain"] = {
             "coverage_risk": "0.6*(1-coverage_exact)+0.4*min(1,gap_ratio_mean)",
             "model_risk": "1-model_likelihood_percentile",
-            "hallucination_risk": "0.5*coverage_risk+0.5*model_risk",
+            "hallucination_risk": "0.5*coverage_risk+0.5*model_risk (Prompt bei exaktem Trainingskontext: coverage_risk)",
+            "aggregate": "max(prompt,generated,overall)",
             "train_likeness": "1-hallucination_risk",
+            "prompt_aligned": bool(context_info and context_info.get("found")),
         }
         summary["train_likeness"] = sentence["train_likeness"]
         summary["train_likeness_label"] = label
@@ -2981,29 +3153,58 @@ class Runtime:
         )
         context_info: Dict[str, Any] = {"found": False, "disabled": not use_ctx}
         prompt_ids = self.tokenizer.encode(prompt, add_special_tokens=False).ids if prompt else []
-        prefix_ids: List[int] = []
+        all_ids: List[int] = [bos] + [int(i) for i in prompt_ids]
+        ctx = int(self.config.model.context_length)
         if use_ctx and prompt:
             context_info = self._training_context(prompt)
             if context_info.get("found"):
-                prompt_ids = list(context_info["prompt_ids"])
-                prefix_ids = list(context_info["prefix_ids"])
-        all_ids = [bos] + [int(i) for i in prefix_ids] + [int(i) for i in prompt_ids]
-        ctx = int(self.config.model.context_length)
-
-        if prefix_ids:
-            prompt_start_pos = 1 + len(prefix_ids)
-            prompt_end_pos = prompt_start_pos + len(prompt_ids)
-            all_prompt_records = self.collect_sequence(all_ids, ctx, model=model, specs=specs)
-            prompt_records = [
-                rec
-                for rec in all_prompt_records
-                if prompt_start_pos <= int(rec["position"]) < prompt_end_pos
-            ]
-            for i, rec in enumerate(prompt_records):
-                rec["position"] = i + 1
-                rec["kind"] = "prompt"
-            context_info["used_prompt_tokens"] = len(prompt_records)
-            context_info["used_prefix_tokens"] = len(prefix_ids)
+                token_data = self.token_data or load_token_data(self.config)
+                training_tokens = np.asarray(token_data["tokens"], dtype=np.int64)
+                start_tok = int(context_info["start_tok"])
+                end_tok = int(context_info["end_tok"])
+                prompt_ids = [int(i) for i in training_tokens[start_tok:end_tok]]
+                all_ids = [int(i) for i in training_tokens[:end_tok]]
+                use_stored = bool(
+                    scoring_available
+                    and src is not None
+                    and src.get("name") == "full"
+                    and self.ready
+                    and str(self.model_source or "").endswith("model_best.pt")
+                )
+                if use_stored:
+                    prompt_records = self._stored_prompt_records(
+                        context_info, all_ids, ctx, model, specs
+                    )
+                else:
+                    all_prompt_records = self.collect_sequence(
+                        all_ids, ctx, model=model, specs=specs
+                    )
+                    prompt_records = [
+                        rec
+                        for rec in all_prompt_records
+                        if start_tok <= int(rec["position"]) < end_tok
+                    ]
+                    for i, rec in enumerate(prompt_records):
+                        rec["position"] = i + 1
+                        rec["kind"] = "prompt"
+                context_info["used_prompt_tokens"] = len(prompt_records)
+                context_info["used_prefix_tokens"] = int(start_tok)
+                context_info["context_tokens"] = int(end_tok)
+                if not prompt_records:
+                    context_info["found"] = False
+                    context_info["reason"] = "Kontext-Aktivierungen fehlen"
+                    all_ids = [bos] + [int(i) for i in prompt_ids]
+                    prompt_records = self.collect_sequence(
+                        all_ids, ctx, model=model, specs=specs
+                    )
+                    for rec in prompt_records:
+                        rec["kind"] = "prompt"
+            else:
+                prompt_records = self.collect_sequence(
+                    all_ids, ctx, model=model, specs=specs
+                )
+                for rec in prompt_records:
+                    rec["kind"] = "prompt"
         else:
             prompt_records = self.collect_sequence(all_ids, ctx, model=model, specs=specs)
             for rec in prompt_records:
@@ -3194,7 +3395,7 @@ class Runtime:
         voronoi = self._voronoi_analyze_tokens(records, out_tokens)
         calibration = self._likelihood_calibration(model)
         sentence = self._sentence_summary(out_tokens, calibration, prompt)
-        self._merge_risk(sentence, voronoi)
+        self._merge_risk(sentence, voronoi, context_info)
         return {
             "prompt": prompt,
             "context": jsonable(context_info),

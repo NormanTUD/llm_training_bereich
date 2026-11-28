@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Type, TypeVar, get_type_hints
 
 
-CONFIG_REVISION = 5
+CONFIG_REVISION = 6
 
 GUTENBERG_URLS = [
     "https://gutenberg.pglaf.org/7/2/0/7205/7205-0.txt",
@@ -214,6 +214,7 @@ class Config:
             self.clustering,
             self.metrics,
             self.live,
+            self.voronoi,
             self.server,
         ]:
             hints = get_type_hints(type(obj))
@@ -452,9 +453,12 @@ class Config:
         return hashlib.sha256(blob).hexdigest()[:16]
 
     def data_fingerprint(self) -> str:
+        data = dataclasses.asdict(self.data)
+        for key in ("use_training_context", "min_context_chars", "min_context_tokens"):
+            data.pop(key, None)
         return self._hash(
             {
-                "data": dataclasses.asdict(self.data),
+                "data": data,
                 "tokenizer": dataclasses.asdict(self.tokenizer),
             }
         )

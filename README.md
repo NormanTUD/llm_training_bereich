@@ -54,14 +54,21 @@ einfach mit `python3` ausführen kannst.
   und Modul, Modell-/AdamW-Speicher, Kontext, Vokabular, Weight Tying, grobe
   Forward-FLOPs pro Token und KV-Cache-Größe — auch live für den aktuellen
   Formular-Entwurf, ohne Training.
-- **Voronoi-Feature-Space:** Alle Trainings-Residualpunkte sind exakte Seeds.
-  Für jeden Token wird der nächste echte Trainingspunkt, die Distanz, das
-  Distanz-Perzentil und das Seed-Token berechnet. Zusätzlich gibt es pro Layer
-  grobe k-Means-Regionen für Belegung, Hit/Unhit und Dichte.
-- **Generator-Trainingsnähe:** Pro Prompt/Generierung/Gesamt werden
-  NN-Perzentil, Distanz zum Kern, getroffene Regionen, Zellanteil,
-  Coarse-p_cell und Hit-Raten pro Layer angezeigt. Die Modell-Likelihood bleibt
-  als sekundäre Information.
+- **Voronoi-Feature-Space:** Alle Trainingspunkte der gewählten Spaces
+  (Default: Residualstrom und FFN/MLP) sind exakte Seeds. Für jeden Token wird
+  der nächste echte Trainingspunkt, die lokale Coverage-Ball-Distanz und das
+  Seed-Token berechnet. Zusätzlich gibt es pro Layer grobe k-Means-Regionen für
+  Belegung, Hit/Unhit und Dichte.
+- **Lokale Coverage + Halluzinationsrisiko:** Pro Prompt/Generierung/Gesamt
+  werden exakte Coverage, Coarse-Coverage, Gap-Ratio, getroffene Regionen,
+  Zellanteil, Seed-Distanz und das kombinierte Halluzinationsrisiko angezeigt.
+  Die Modell-Likelihood ist ein separater Risiko-Term; bei exaktem
+  Trainingskontext zählt für den Prompt nur die Feature-Coverage.
+- **Trainingskontext-Alignment:** Wird ein Prompt in der exakten
+  Trainings-Tokensequenz gefunden, werden seine gespeicherten
+  Trainings-Aktivierungen und der damalige Kontext verwendet. So wird
+  Trainierungstext nicht wegen eines anderen Prompt-Kontexts fälschlich als
+  ungedeckt markiert.
 - **3D-Explainer:** Eine wortlose, interaktive 3D-Bubble-Animation mit 50
   fiktiven Kernen, transparenter Tiefe, Frequenzfarbe und Seeds.
 - GUI:
@@ -228,8 +235,9 @@ Die Pipeline hat diese Stages:
    Distanzverteilung, kNN-Kalibrierung.
 6. **Cluster**: Grid/Voronoi/k-Means für jeden Space/Layer.
 7. **Metriken**: Novelty-Scores für eine Trainingsstichprobe und den Holdout.
-8. **Voronoi**: Exakte Punkt-Seeds für alle Trainings-Residualpunkte plus grobe
-   k-Means-Regionen pro Residual-Layer, inkl. Occupancy und Distanzverteilung.
+8. **Voronoi**: Exakte Punkt-Seeds für alle Trainingspunkte der in
+   `voronoi.spaces` gewählten Spaces (Default: `residual`, `mlp`) plus grobe
+   k-Means-Regionen pro Layer, inkl. Occupancy und Distanzverteilung.
 9. **Bereit**: GUI, Generator und Voronoi-Analyse können geladen werden.
 
 Jeder Schritt wird im Pipeline-Tab live angezeigt. Logs stehen in
@@ -586,7 +594,8 @@ nächste Token.
 ### Voronoi-Trainingsnähe
 
 Die primäre Metrik ist der Abstand zu echten Trainingspunkten im vollen
-Residualraum. Für einen Token \(x\) im Layer \(\ell\):
+Feature-Raum des gewählten Space (Residualstrom, FFN/MLP, Attention oder
+Logits). Für einen Token \(x\) im Layer \(\ell\):
 
 ```math
 d_{\mathrm{nn}}(x)=\min_{s\in\mathcal{S}_\ell}\lVert x-s\rVert_2,
@@ -594,9 +603,10 @@ d_{\mathrm{nn}}(x)=\min_{s\in\mathcal{S}_\ell}\lVert x-s\rVert_2,
 p_{\mathrm{nn}}(x)=\frac{1}{|\mathcal{C}_\ell|}\sum_{i\in\mathcal{C}_\ell}\mathbf{1}[d_{\mathrm{nn}}(x_i)\le d_{\mathrm{nn}}(x)]
 ```
 
-Dabei ist \(\mathcal{S}_\ell\) die Menge aller Trainings-Residualpunkte im
-Layer; jeder Trainingspunkt ist ein exakter Voronoi-Kern. \(p_{\mathrm{nn}}\)
-wird gegen eine Stichprobe von Trainingspunkten kalibriert.
+Dabei ist \(\mathcal{S}_\ell\) die Menge aller Trainingspunkte im Layer; jeder
+Trainingspunkt ist ein exakter Voronoi-Kern. \(p_{\mathrm{nn}}\) wird gegen
+eine Stichprobe von Trainingspunkten kalibriert, ist aber nur noch eine
+Diagnosegröße. Entscheidend ist der lokale Coverage-Ball:
 
 Zusätzlich gibt es pro Layer grobe k-Means-Regionen mit Zentren \(c_j\):
 
@@ -606,13 +616,52 @@ a(x)=\arg\min_j\lVert x-c_j\rVert_2,
 p_{\mathrm{cell}}(x)=\text{Perzentil der Distanz in Region }a(x)
 ```
 
-Die gemeinsame Trainingsnähe (0 = fern, 1 = nah) ist:
+Die lokale Coverage eines Tokens ist:
 
 ```math
-\text{train\_likeness}
-=0.6\,(1-\overline{p_{\mathrm{nn}}})
-+0.4\,(1-\overline{p_{\mathrm{cell}}})
+r(x)=\frac{d_{\mathrm{nn}}(x)}{d_{\mathrm{knn}}(s^*)},
+\qquad
+\text{covered\_exact}(x)=\mathbf{1}[r(x)\le f],
 ```
+
+wobei \(s^*\) der nächste Trainings-Seed und \(d_{\mathrm{knn}}(s^*)\) der
+Abstand dieses Seeds zu seinem k-ten Nachbarn ist. \(f\) ist
+`voronoi.coverage_knn_factor` (Default 1.0). Ein random String landet oft in
+einer dichten Region häufiger Tokens; der globale NN-Perzentilwert kann dort
+trotzdem niedrig sein. Der lokale Coverage-Ball verhindert diesen Fehlschluss.
+
+Die grobe k-Means-Region liefert zusätzlich:
+
+```math
+\rho(x)=\frac{\lVert x-c_{a(x)}\rVert}{R_{a(x)}^{95}},
+\qquad
+\text{covered\_coarse}(x)=\mathbf{1}[\rho\le r_f \land p_{\mathrm{cell}}\le p_f].
+```
+
+Feature-Risiko (0 = gut gedeckt, 1 = ungedeckt):
+
+```math
+\text{coverage\_risk}
+=0.6\,(1-\overline{\text{covered\_exact}})
++0.4\,\min\!\left(1,\overline{\text{gap\_ratio}}\right),
+```
+
+wobei `gap_ratio` = \(\max(0,r(x)-1)\) ist. Die Modell-Likelihood wird über
+eine Kalibrierung gegen Trainingsfenster zu \(p_{\text{likelihood}}\in[0,1]\)
+und als \(1-p_{\text{likelihood}}\) zum Halluzinationsrisiko:
+
+```math
+\text{hallucination\_risk}
+=0.5\,\text{coverage\_risk}
++0.5\,(1-p_{\text{likelihood}}).
+```
+
+Für den Prompt gilt bei gefundenem exaktem Trainingskontext stattdessen
+\(\text{hallucination\_risk}=\text{coverage\_risk}\): Der Prompt ist dann
+nachweislich Trainingsmaterial, die Modell-Likelihood bleibt als separate
+Diagnose sichtbar. Der große Score ist \(1-\text{hallucination\_risk}\) und
+aggregiert das Maximum aus Prompt, Generierung und Gesamt, damit ein
+untypischer Prompt nicht durch eine gut gedeckte Generierung verdeckt wird.
 
 Pro Layer wird zusätzlich die Hit-Rate der groben Regionen ausgegeben:
 
@@ -620,10 +669,11 @@ Pro Layer wird zusätzlich die Hit-Rate der groben Regionen ausgegeben:
 H_\ell=\frac{\left|\{j:\text{Region }j\text{ von der Generierung getroffen}\}\right|}{k_\ell}
 ```
 
-Der große Score bezieht sich auf den Prompt, die Tabelle zeigt Prompt,
-Generierung und Gesamt getrennt. Die Modell-Likelihood (PPL) wird nur noch als
-sekundäre Information angezeigt; exakte Texttreffer sind nicht Teil der
-Feature-Space-Metrik.
+Die Tabelle zeigt Prompt, Generierung und Gesamt getrennt mit exakter
+Coverage, Coarse-Coverage, Gap-Ratio, Modell-Perzentil, Coverage-Risiko und
+Halluzinationsrisiko. Exakte Texttreffer werden ausschließlich zum Auffinden
+des Trainingskontexts verwendet, nicht als Score. Details stehen in
+[`VORONOI_METRIK.md`](VORONOI_METRIK.md).
 
 ## GUI
 
@@ -688,14 +738,15 @@ Textauszug.
 
 ### Voronoi
 
-- Residual-Layer, `k` Regionen, Punktzahl und Färbung live umschaltbar.
+- Space (Residualstrom, FFN/MLP, Attention, Logits), Layer, `k` Regionen,
+  Punktzahl und Färbung live umschaltbar.
 - PCA-Scatter zeigt Trainingspunkte, grobe k-Means-Voronoi-Zellen, exakte
   Seeds und die Generator-Trajektorie.
 - **Exakte Punkt-Voronoi:** Jeder Trainingspunkt ist ein Seed; angezeigt werden
   nächster Trainingspunkt, Distanz, NN-Perzentil und Seed-Token.
 - **Grobe k-Means-Regionen:** Belegung, Zellanteil, Radius, mittlere Distanz,
   `p_cell` und Hit/Unhit.
-- **Hit/Unhit-Heatmap:** alle Residual-Layer × Regionen; Blau = Training,
+- **Hit/Unhit-Heatmap:** alle Layer des gewählten Space × Regionen; Blau = Training,
   Grün = von der Generierung getroffen, Grau = unbelegt.
 - **Regionen-Tabelle:** Trainings-Count, Anteil, Radius, mittlere Distanz,
   Generation-Treffer.
@@ -719,13 +770,16 @@ Textauszug.
   inklusive Hintergrund und Voronoi.
 - Token-Tabelle: aggregierter Score plus Details für den gewählten Space/Layer.
 - Formel-Panel: eingesetzte Zahlen für das ausgewählte Token.
-- **Trainingsnähe des Satzes (Voronoi):** großer Score für den Prompt (bzw.
-  Gesamt ohne Prompt), Tabelle mit Prompt/Generiert/Gesamt: Trainingsnähe,
-  NN-Perzentil mean/max, `d_nn`, Coarse-`p_cell`, Zellanteil, besuchte Regionen
-  und Tokenzahl. Die Modell-Likelihood (PPL) wird nur sekundär angezeigt.
-- **Voronoi pro Layer:** Heatmap der getroffenen Regionen pro Residual-Layer
-  plus Tabelle mit Hit-Rate, Unhit, NN-Perzentil, Coarse-`p_cell`, Zellanteil
-  und Anzahl exakter Seeds.
+- **Trainingskontext:** Checkbox „Trainingskontext automatisch“. Wird der
+  Prompt in der exakten Trainings-Tokensequenz gefunden, nutzt der Generator
+  die gespeicherten Trainings-Aktivierungen und den damaligen Kontext.
+- **Trainingsnähe des Satzes (Voronoi):** großer Score für das
+  Gesamt-Halluzinationsrisiko, Tabelle mit Prompt/Generiert/Gesamt: exakte
+  Coverage, Coarse-Coverage, Gap-Ratio, Modell-Perzentil, Coverage-Risiko,
+  Halluzinationsrisiko, besuchte Regionen und Tokenzahl.
+- **Voronoi pro Layer:** Heatmap der getroffenen Regionen pro Space/Layer
+  plus Tabelle mit Coverage exakt/coarse, Gap-Ratio, Hit-Rate, Unhit,
+  NN-Perzentil, Coarse-`p_cell`, Zellanteil und Anzahl exakter Seeds.
 - **All-Layer-Tabelle:** zusätzlich Voro-Region, `d_nn`, `p_nn`, Zellanteil,
   Voro-`p_cell` und Seed-Token.
 
@@ -759,6 +813,8 @@ Wichtige Felder:
 | `data.max_chars` | Text begrenzen (0 = alles) |
 | `data.spotlight_text` | Satz, der beim Training wiederholt wird |
 | `data.spotlight_repeats` | Anzahl der Spotlight-Wiederholungen (0 = aus) |
+| `data.use_training_context` | exakten Trainingskontext automatisch nutzen |
+| `data.min_context_chars` / `min_context_tokens` | Mindestlänge für Kontext-Match |
 | `model.context_length` | Kontextfenster |
 | `model.n_layers`, `model.d_model` | Modellgröße |
 | `train.max_steps` | Trainingsschritte |
@@ -782,12 +838,16 @@ Wichtige Felder:
 | `live.auto_every_checkpoint` | jeder N-te Checkpoint startet einen Build |
 | `live.keep_builds` | wie viele Live-Build-Verzeichnisse behalten werden |
 | `voronoi.enabled` | exakte Punkt-Voronoi + k-Means-Regionen bauen |
-| `voronoi.k_per_layer` | grobe k-Means-Regionen pro Residual-Layer |
+| `voronoi.spaces` | Spaces für Punkt-Voronoi (Default `residual`, `mlp`) |
+| `voronoi.k_per_layer` | grobe k-Means-Regionen pro Space/Layer |
 | `voronoi.k_overrides` | per-Layer-Overrides für k |
 | `voronoi.kmeans_sample` | Stichprobe zum Fitten der k-Means-Regionen |
 | `voronoi.kmeans_iterations` | k-Means-Iterationen |
 | `voronoi.exact_calibration_samples` | Stichprobe für NN-Perzentile |
 | `voronoi.exact_knn_k` | k für Seed-Dichte |
+| `voronoi.coverage_knn_factor` | Faktor für lokalen Coverage-Ball |
+| `voronoi.coverage_radius_factor` | Faktor für Coarse-Radius |
+| `voronoi.coverage_pcell_threshold` | p_cell-Schwelle für Coarse-Coverage |
 | `voronoi.build_full` / `build_live` | Voronoi auf vollen Daten / Live-Sample |
 
 Wenn du im GUI-Editor Modell-/Daten-/Aktivierungsfelder änderst, startet die
@@ -863,10 +923,11 @@ abwählen.
 
 - **Exakte Punkt-Voronoi vs. Regionen.** Jeder Trainingspunkt ist ein exakter
   Seed; die Occupancy einer exakten Einzelzelle ist deshalb meist 1. Für
-  „wie oft besucht / Hit-Unhit“ ist die grobe k-Means-Ebene gedacht. Distanz
-  und NN-Perzentil nutzen die exakten Punkte.
+  „wie oft besucht / Hit-Unhit“ ist die grobe k-Means-Ebene gedacht. Distanz,
+  Coverage-Ball und Gap-Ratio nutzen die exakten Punkte.
 - **PCA ist nur die Darstellung.** Distanzen und Regionen werden im vollen
-  Residualraum berechnet; die 2D-Voronoi-Flächen sind eine Projektion.
+  Feature-Raum des gewählten Space berechnet; die 2D-Voronoi-Flächen sind eine
+  Projektion.
 - **Hit/Unhit hängt von k ab.** Eine andere Anzahl k-Means-Regionen ergibt
   andere Regionen und andere Hit-Raten.
 - **Full-Space-Grid explodiert.** Das ist mathematisch korrekt, aber für

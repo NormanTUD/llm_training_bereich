@@ -52,6 +52,7 @@ const S = {
   voronoiSample: 6000,
   voronoiColor: "coarse",
   voronoiShowCells: true,
+  voronoiShowTokens: true,
   voronoiReq: 0,
   voronoiLoading: false,
   voronoiSource: null,
@@ -335,6 +336,10 @@ function initControls() {
   });
   $("voroShowCells").addEventListener("change", () => {
     S.voronoiShowCells = $("voroShowCells").checked;
+    renderVoronoiCharts();
+  });
+  if ($("voroShowTokens")) $("voroShowTokens").addEventListener("change", () => {
+    S.voronoiShowTokens = $("voroShowTokens").checked;
     renderVoronoiCharts();
   });
   $("btnRawTop").addEventListener("click", () => {
@@ -787,7 +792,6 @@ async function applyDraftAndStart(action) {
     return;
   }
   const labels = { train: "Training starten", retrain: "Neu trainieren", refresh: "Daten neu laden und trainieren" };
-  if (!confirm(`${labels[action] || action}? Das kann dauern.`)) return;
   try {
     const res = await api("/api/config", {
       method: "POST",
@@ -921,8 +925,8 @@ async function saveCheckpoint() {
 }
 
 async function loadCheckpoint(name) {
-  if (!confirm(`Checkpoint '${name}' laden? Die vollen Feature-Space-Artefakte gelten danach nicht mehr; es startet ein Live-Build.`)) return;
   try {
+    toast(`Checkpoint '${name}' wird geladen; Live-Feature-Space startet.`);
     await api("/api/checkpoints/load", {
       method: "POST",
       body: JSON.stringify({ name }),
@@ -1192,7 +1196,6 @@ async function stopRun() {
 }
 
 async function startAction(action) {
-  if (action !== "load" && !confirm("Das startet einen neuen Pipeline-Lauf und kann dauern. Weiter?")) return;
   try {
     const res = await api("/api/start", { method: "POST", body: JSON.stringify({ action }) });
     resetReadyViews();
@@ -1758,6 +1761,8 @@ function renderVoronoiScatter() {
     densityMax,
     showVoronoi: S.voronoiShowCells,
     showDensity: false,
+    showTokens: S.voronoiShowTokens,
+    trajectoryColor: (p) => likenessColor(p.score ?? 0),
     trajectory: traj,
     xLabel: `PC1${pca[0] != null ? ` (${fmtPct(pca[0])})` : ""}`,
     yLabel: `PC2${pca[1] != null ? ` (${fmtPct(pca[1])})` : ""}`,
@@ -1992,8 +1997,8 @@ function renderVoronoiLegend() {
   const items = [
     ["Grobe Region", "linear-gradient(90deg,#6ee7b7,#60a5fa,#c084fc)"],
     ["Zellanteil", "linear-gradient(90deg,#1d4ed8,#22c55e)"],
-    ["Generierung nah", scoreColor(0.9)],
-    ["Generierung fern", scoreColor(0.1)],
+    ["Generierung nah", likenessColor(0.9)],
+    ["Generierung fern", likenessColor(0.1)],
     ["Unbelegt", "rgba(255,255,255,0.08)"],
   ];
   $("voroLegend").innerHTML = items.map(([label, color]) => `
@@ -2517,7 +2522,7 @@ function drawScatter3D(canvas, opts) {
     ctx.stroke();
     traj.forEach((item) => {
       const q = proj(nx(item.x), ny(item.y), nz(item.z ?? 0));
-      ctx.fillStyle = scoreColor(item.score ?? 0);
+      ctx.fillStyle = opts.trajectoryColor ? opts.trajectoryColor(item) : scoreColor(item.score ?? 0);
       ctx.strokeStyle = "#0b0f14";
       ctx.lineWidth = 1.5;
       ctx.beginPath();
@@ -2700,7 +2705,7 @@ function drawScatter(canvas, opts) {
     ctx.stroke();
     traj.forEach((p) => {
       const x = mapX(p.x), y = mapY(p.y);
-      ctx.fillStyle = scoreColor(p.score ?? 0);
+      ctx.fillStyle = opts.trajectoryColor ? opts.trajectoryColor(p) : scoreColor(p.score ?? 0);
       ctx.strokeStyle = "#0b0f14";
       ctx.lineWidth = 1.5;
       ctx.beginPath();
@@ -2709,6 +2714,26 @@ function drawScatter(canvas, opts) {
       ctx.stroke();
       plotPoints.push({ px: x, py: y, item: p, kind: "trajectory" });
     });
+  }
+
+  if (opts.showTokens) {
+    const label = (x, y, text) => {
+      const clean = String(text || "").replace(/\s+/g, " ").trim();
+      if (!clean) return;
+      const clipped = clean.length > 18 ? clean.slice(0, 17) + "…" : clean;
+      ctx.font = "10px ui-monospace, monospace";
+      ctx.textAlign = "left";
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = "rgba(8,13,19,0.88)";
+      ctx.strokeText(clipped, x + 5, y - 4);
+      ctx.fillStyle = "rgba(231,238,246,0.92)";
+      ctx.fillText(clipped, x + 5, y - 4);
+    };
+    const every = Math.max(1, Math.ceil(pts.length / 45));
+    pts.forEach((p, i) => {
+      if (i % every === 0) label(mapX(p.x), mapY(p.y), p.token);
+    });
+    traj.forEach((p) => label(mapX(p.x), mapY(p.y), p.token));
   }
 
   ctx.restore();
@@ -2833,6 +2858,12 @@ function setupCanvas(canvas) {
 function scoreColor(v) {
   v = clamp(Number(v) || 0, 0, 1);
   const hue = 140 - 140 * v;
+  return `hsl(${hue} 82% 56%)`;
+}
+
+function likenessColor(v) {
+  v = clamp(Number(v) || 0, 0, 1);
+  const hue = 140 * v;
   return `hsl(${hue} 82% 56%)`;
 }
 
@@ -3479,16 +3510,17 @@ function renderSentenceLikeness(g) {
     $("sentenceProgress").style.width = "0%";
   } else {
     $("sentenceScore").textContent = fmtPct(score);
-    $("sentenceScore").style.color = scoreColor(score);
+    $("sentenceScore").style.color = likenessColor(score);
     $("sentenceProgress").style.width = `${100 * score}%`;
   }
   const scopeLabel = s.train_likeness_scope === "generated" ? "Generiert" : s.train_likeness_scope === "prompt" ? "Prompt" : "Gesamt";
   $("sentenceLabel").textContent = `${s.risk_label || s.train_likeness_label || ""} · Bezug: ${scopeLabel}`
     + (risk == null ? "" : ` · Risiko ${fmtPct(risk)}`);
   const ctx = g.context || {};
+  const exactTrain = Boolean(s.exact_train_context || g.sentence?.prompt?.exact_train_context);
   $("sentenceMatch").textContent =
     (ctx.found
-      ? `Trainingskontext genutzt (Absatz ${Number(ctx.paragraph_index) + 1}, ${ctx.used_prefix_tokens ?? "?"} Prefix-Tokens). `
+      ? `${exactTrain ? "Exakt im Training gefunden" : "Datensatz-Kontext gefunden"} (Absatz ${Number(ctx.paragraph_index) + 1}, ${ctx.used_prefix_tokens ?? "?"} Prefix-Tokens). `
       : (ctx.disabled ? "Trainingskontext aus. " : "Kein Trainingskontext gefunden. "))
     + "Exakte Punkt-Voronoi (jeder Trainingspunkt ist ein Kern) + grobe k-Means-Regionen; Distanz im vollen Residual-/FFN-Raum.";
   const totalTrain = (S.voronoiLayers || []).reduce((a, l) => a + Number(l.n_train || 0), 0);
@@ -3514,13 +3546,13 @@ function renderSentenceLikeness(g) {
       : null;
     return `<tr>
       <td>${label}</td>
-      <td class="num" style="color:${tl == null ? "var(--muted)" : scoreColor(tl)}">${tl == null ? "–" : fmtPct(tl)}</td>
+      <td class="num" style="color:${tl == null ? "var(--muted)" : likenessColor(tl)}">${tl == null ? "–" : fmtPct(tl)}</td>
       <td class="num">${seg.coverage_exact == null ? "–" : fmtPct(seg.coverage_exact)}</td>
       <td class="num">${seg.coverage_coarse == null ? "–" : fmtPct(seg.coverage_coarse)}</td>
       <td class="num">${seg.gap_ratio_mean == null ? "–" : fmtNum(seg.gap_ratio_mean, 3)}</td>
       <td class="num">${seg.model_likelihood_percentile == null ? "–" : fmtPct(seg.model_likelihood_percentile)}</td>
       <td class="num">${seg.coverage_risk == null ? "–" : fmtPct(seg.coverage_risk)}</td>
-      <td class="num" style="color:${seg.hallucination_risk == null ? "var(--muted)" : scoreColor(1 - seg.hallucination_risk)}">${seg.hallucination_risk == null ? "–" : fmtPct(seg.hallucination_risk)}</td>
+      <td class="num" style="color:${seg.hallucination_risk == null ? "var(--muted)" : likenessColor(1 - seg.hallucination_risk)}">${seg.hallucination_risk == null ? "–" : fmtPct(seg.hallucination_risk)}</td>
       <td class="num">${visited == null ? "–" : fmtPct(visited)}</td>
       <td class="num">${seg.n_tokens}</td>
     </tr>`;
@@ -3667,6 +3699,7 @@ async function renderGenScatter() {
     colorBy: "split",
     showVoronoi: true,
     showDensity: true,
+    showTokens: S.voronoiShowTokens,
     trajectory: traj,
     xLabel: `PC1${pca[0] != null ? ` (${fmtPct(pca[0])})` : ""}`,
     yLabel: `PC2${pca[1] != null ? ` (${fmtPct(pca[1])})` : ""}`,

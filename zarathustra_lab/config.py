@@ -36,7 +36,7 @@ class DataConfig:
     spotlight_repeats: int = 50
     use_training_context: bool = True
     min_context_chars: int = 8
-    min_context_tokens: int = 4
+    min_context_tokens: int = 2
     seed: int = 42
 
 

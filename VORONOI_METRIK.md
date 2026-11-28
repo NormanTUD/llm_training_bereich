@@ -154,16 +154,16 @@ Für generierte Tokens und das Gesamtsegment:
 +0.5\,\text{model\_risk}
 ```
 
-Für den **Prompt** gilt bei gefundenem exaktem Trainingskontext:
+Für den **Prompt** gilt:
 
-```math
-\text{hallucination\_risk}=\text{coverage\_risk}
-```
+- exakt im **Train-Split** gefunden → `hallucination_risk = 0`
+- exakt im Datensatz, aber **Val/Unknown** → `hallucination_risk = coverage_risk`
 
 Begründung: Wenn der Prompt nachweislich in der Trainings-Tokensequenz steht,
-ist die Modell-Likelihood eine separate Diagnose, aber kein Beleg für eine
-Halluzination. Der Prompt ist dann Trainingsmaterial; die Feature-Coverage
-entscheidet.
+ist er kein halluzinierter Text. Die Feature-Coverage bleibt als Diagnose
+sichtbar; bei einer Live-Stichprobe kann sie niedriger sein, weil nur ein Teil
+der Trainingspunkte als Seeds im Sample liegt. Ein exakter Treffer im
+Val-Split wird dagegen weiterhin über die Feature-Coverage bewertet.
 
 Der große Score ist:
 

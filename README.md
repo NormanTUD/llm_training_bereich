@@ -656,12 +656,15 @@ und als \(1-p_{\text{likelihood}}\) zum Halluzinationsrisiko:
 +0.5\,(1-p_{\text{likelihood}}).
 ```
 
-Für den Prompt gilt bei gefundenem exaktem Trainingskontext stattdessen
-\(\text{hallucination\_risk}=\text{coverage\_risk}\): Der Prompt ist dann
-nachweislich Trainingsmaterial, die Modell-Likelihood bleibt als separate
-Diagnose sichtbar. Der große Score ist \(1-\text{hallucination\_risk}\) und
-aggregiert das Maximum aus Prompt, Generierung und Gesamt, damit ein
-untypischer Prompt nicht durch eine gut gedeckte Generierung verdeckt wird.
+Für den Prompt gilt: Wird er exakt in der **Trainings-Tokensequenz** gefunden
+(Train-Split), wird er nicht als Halluzination gewertet —
+\(\text{hallucination\_risk}=0\). Die Feature-Coverage wird weiterhin
+angezeigt, sie kann bei einer Live-Stichprobe niedriger sein, weil nicht alle
+Trainingspunkte als Seeds im Sample liegen. Für Val/Unknown-Split gilt
+stattdessen \(\text{hallucination\_risk}=\text{coverage\_risk}\). Der große
+Score ist \(1-\text{hallucination\_risk}\) und aggregiert das Maximum aus
+Prompt, Generierung und Gesamt, damit ein untypischer Prompt nicht durch eine
+gut gedeckte Generierung verdeckt wird.
 
 Pro Layer wird zusätzlich die Hit-Rate der groben Regionen ausgegeben:
 
@@ -751,6 +754,8 @@ Textauszug.
 - **Regionen-Tabelle:** Trainings-Count, Anteil, Radius, mittlere Distanz,
   Generation-Treffer.
 - **Seed-Tabelle:** die tatsächlichen nächsten Trainingspunkte der Generierung.
+- **Token-Labels:** Checkbox „Tokens“; zeigt echte Token-Texte an
+  Trainingspunkten (ausgedünnt) und entlang der Generator-Trajektorie.
 
 ### Generator
 
@@ -772,7 +777,12 @@ Textauszug.
 - Formel-Panel: eingesetzte Zahlen für das ausgewählte Token.
 - **Trainingskontext:** Checkbox „Trainingskontext automatisch“. Wird der
   Prompt in der exakten Trainings-Tokensequenz gefunden, nutzt der Generator
-  die gespeicherten Trainings-Aktivierungen und den damaligen Kontext.
+  die gespeicherten Trainings-Aktivierungen und den damaligen Kontext; im
+  Train-Split wird der Prompt nicht als Halluzination gewertet.
+- **Automatische Analyse:** Nach „Vervollständigen“/„Nur analysieren“ werden
+  Feature-Space, Voronoi-Layer, Satzrisiko und Token-Trajektorie automatisch
+  geladen. Wird ein Live-Build erst danach fertig, wiederholt die GUI die
+  Analyse automatisch mit den neuen Scores.
 - **Trainingsnähe des Satzes (Voronoi):** großer Score für das
   Gesamt-Halluzinationsrisiko, Tabelle mit Prompt/Generiert/Gesamt: exakte
   Coverage, Coarse-Coverage, Gap-Ratio, Modell-Perzentil, Coverage-Risiko,

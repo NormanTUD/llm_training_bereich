@@ -406,10 +406,17 @@ class VoronoiAnalyzer:
             )
         C = np.asarray(coarse["centroids"], dtype=np.float32)
         C_pca = ((C - stats["pca_mean"][None, :]) @ stats["pca_components"][:, :pca_dims]).astype(np.float32)
+        labels_all = np.asarray(coarse["labels_train"], dtype=np.int64)
+        first_token: Dict[int, int] = {}
+        for j, cid in enumerate(labels_all):
+            cid = int(cid)
+            if cid not in first_token:
+                first_token[cid] = int(tokens[int(vl.train_idx[j])])
         cells = []
         for cid in range(len(counts)):
             if counts[cid] <= 0:
                 continue
+            tok_id = first_token.get(int(cid))
             cells.append(
                 {
                     "cluster_id": int(cid),
@@ -418,6 +425,8 @@ class VoronoiAnalyzer:
                     "radius_q95": float(coarse["cell_radius_q95"][cid]),
                     "mean_distance": float(coarse["cell_mean"][cid]),
                     "center": [float(v) for v in C_pca[cid][:pca_dims]],
+                    "token_id": tok_id,
+                    "token": decode_token(self.tokenizer, tok_id) if tok_id is not None else "",
                 }
             )
         cells.sort(key=lambda c: c["count"], reverse=True)

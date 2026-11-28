@@ -20,7 +20,7 @@
     "spotlight_repeats": 50,
     "use_training_context": true,
     "min_context_chars": 8,
-    "min_context_tokens": 4,
+    "min_context_tokens": 2,
     "seed": 42
   },
   "tokenizer": {

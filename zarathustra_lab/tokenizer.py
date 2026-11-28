@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Sequence
 
@@ -228,6 +229,7 @@ def decode_token(tokenizer, token_id: int) -> str:
         return f"<{int(token_id)}>"
 
 
+@lru_cache(maxsize=1)
 def _bytes_to_unicode() -> dict:
     bs = (
         list(range(ord("!"), ord("~") + 1))
@@ -244,14 +246,28 @@ def _bytes_to_unicode() -> dict:
     return dict(zip(bs, [chr(c) for c in cs]))
 
 
+_BYTE_DECODER: Dict[str, int] | None = None
+
+
+def _byte_decoder() -> Dict[str, int]:
+    global _BYTE_DECODER
+    if _BYTE_DECODER is None:
+        _BYTE_DECODER = {v: k for k, v in _bytes_to_unicode().items()}
+    return _BYTE_DECODER
+
+
+@lru_cache(maxsize=8)
+def _special_reverse(tokenizer) -> frozenset[int]:
+    return frozenset(int(v) for v in special_ids(tokenizer).values())
+
+
 def token_bytes(tokenizer, token_id: int) -> bytes:
     token = tokenizer.id_to_token(int(token_id))
     if token is None:
         return b""
-    special = {v: k for k, v in special_ids(tokenizer).items()}
-    if int(token_id) in special:
+    if int(token_id) in _special_reverse(tokenizer):
         return b""
-    decoder = {v: k for k, v in _bytes_to_unicode().items()}
+    decoder = _byte_decoder()
     try:
         return bytes(decoder[ch] for ch in token)
     except KeyError:

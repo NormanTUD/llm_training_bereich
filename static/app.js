@@ -19,6 +19,8 @@ const S = {
   rawPoints: null,
   genBackground: null,
   generation: null,
+  lastGenBody: null,
+  autoScoreBuild: null,
   selectedToken: null,
   selectedGen: null,
   selection: {
@@ -1009,8 +1011,15 @@ async function loadLiveReady(st) {
     S.space = null;
     S.rawPoints = null;
     if (S.status) await loadSpace();
-    if (S.generation && !S.generation.scoring_available) {
-      toast("Live-Scores sind bereit. Im Generator „Feature-Space-Scores jetzt holen“ klicken.", "ok");
+    if (
+      S.generation
+      && !S.generation.scoring_available
+      && S.lastGenBody
+      && S.autoScoreBuild !== buildId
+    ) {
+      S.autoScoreBuild = buildId;
+      toast("Live-Scores sind bereit — Analyse wird automatisch aktualisiert.", "ok");
+      runGeneration(Boolean(S.lastGenBody.evaluate_only), S.lastGenBody);
     }
   } catch (err) {
     if (err.readiness) renderReadiness(err.readiness);
@@ -1817,6 +1826,7 @@ function renderVoronoiClusterTable() {
     const hit = hitMap.get(c.cluster_id);
     return `<tr>
       <td class="num">${c.cluster_id}</td>
+      <td>${escapeHtml(String(c.token ?? "").trim() || "–")}</td>
       <td class="num">${Number(c.count).toLocaleString("de-DE")}</td>
       <td class="num">${fmtPct(c.fraction)}</td>
       <td class="num">${fmtNum(c.radius_q95, 3)}</td>
@@ -1826,7 +1836,7 @@ function renderVoronoiClusterTable() {
     </tr>`;
   }).join("");
   $("voroClusterTable").innerHTML = `
-    <thead><tr><th>Region</th><th>Train count</th><th>Anteil</th><th>Radius q95</th><th>Mean dist</th><th>Gen hits</th><th>Getroffen</th></tr></thead>
+    <thead><tr><th>Region</th><th>Beispiel-Token</th><th>Train count</th><th>Anteil</th><th>Radius q95</th><th>Mean dist</th><th>Gen hits</th><th>Getroffen</th></tr></thead>
     <tbody>${rows}</tbody>`;
 }
 
@@ -3350,7 +3360,7 @@ function renderGenAllLayers() {
     <tbody>${rows}</tbody>`;
 }
 
-async function runGeneration(evaluateOnly) {
+async function runGeneration(evaluateOnly, bodyOverride = null) {
   stopPlay();
   const btn = evaluateOnly ? $("btnEvaluate") : $("btnGenerate");
   const spinner = $("genSpinner");
@@ -3358,7 +3368,7 @@ async function runGeneration(evaluateOnly) {
   spinner.classList.remove("hidden");
   $("genOutput").textContent = "läuft ...";
   try {
-    const body = {
+    const body = bodyOverride || {
       prompt: $("genPrompt").value,
       max_tokens: Number($("genMax").value) || 0,
       temperature: Number($("genTemp").value),
@@ -3367,6 +3377,7 @@ async function runGeneration(evaluateOnly) {
       evaluate_only: evaluateOnly,
       use_training_context: $("genUseContext") ? $("genUseContext").checked : true,
     };
+    S.lastGenBody = body;
     const res = await api("/api/generate", { method: "POST", body: JSON.stringify(body) });
     S.generation = res;
     S.step = res.tokens.length;
@@ -3378,7 +3389,12 @@ async function runGeneration(evaluateOnly) {
     renderGeneration();
     await renderGenerationCharts();
     renderGenVoronoi();
-    if (S.voronoiLayerData) renderVoronoi();
+    const source = res.voronoi?.source || S.voronoiSource;
+    if (!S.voronoiLayers.length || !S.voronoiLayerData || (source && S.voronoiSource !== source)) {
+      await loadVoronoiLayers();
+    } else {
+      renderVoronoi();
+    }
     if (S.lastTab === "space" && S.points) renderSpaceCharts();
   } catch (err) {
     $("genOutput").textContent = String(err.message || err);

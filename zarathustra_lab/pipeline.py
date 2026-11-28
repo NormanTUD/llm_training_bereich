@@ -265,6 +265,7 @@ class Runtime:
         self._paragraph_split_cache: Dict[int, str] = {}
         self._context_record_cache: Dict[str, List[Dict[str, Any]]] = {}
         self._activation_arrays: Dict[Tuple[str, int], Any] = {}
+        self._token_byte_cache: Dict[int, List[bytes]] = {}
         self._likelihood_cache: Dict[str, Dict[str, Any]] = {}
         self.activation_index: Dict[str, Any] = {}
         self.stats_index: Dict[str, Any] = {}
@@ -3405,7 +3406,11 @@ class Runtime:
         ids_map = special_ids(self.tokenizer)
         blocked = {ids_map["<pad>"], ids_map["<bos>"], ids_map["<unk>"]}
         vocab_size = int(self.tokenizer.get_vocab_size())
-        token_byte_list = [token_bytes(self.tokenizer, i) for i in range(vocab_size)]
+        tok_key = id(self.tokenizer)
+        token_byte_list = self._token_byte_cache.get(tok_key)
+        if token_byte_list is None:
+            token_byte_list = [token_bytes(self.tokenizer, i) for i in range(vocab_size)]
+            self._token_byte_cache[tok_key] = token_byte_list
         for tid, raw in enumerate(token_byte_list):
             if any((b < 0x20 and b not in (0x09, 0x0A)) or b == 0x7F for b in raw):
                 blocked.add(tid)

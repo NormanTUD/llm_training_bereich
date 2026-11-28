@@ -872,16 +872,20 @@ def build_viz_grid(
     pca_coords: np.ndarray,
     train_idx: np.ndarray,
     max_cells: int = 600,
+    dims_override: Optional[int] = None,
+    max_points: Optional[int] = 50000,
 ) -> Dict[str, Any]:
-    dims = int(config.clustering.viz_dims)
-    dims = min(dims, pca_coords.shape[1])
+    dims = int(dims_override if dims_override is not None else config.clustering.viz_dims)
+    dims = max(2, min(dims, pca_coords.shape[1]))
     viz_bins = int(config.clustering.viz_bins)
     low, high = _prepare_pca_bins(
         pca_coords, train_idx, dims, config.clustering.bin_low_q, config.clustering.bin_high_q
     )
-    # Use up to 50k training points to estimate the 2D/3D occupancy.
+    # Use up to max_points training points to estimate the occupancy.  The
+    # universe view passes max_points=None to count every training token.
     rng = np.random.default_rng(config.clustering.seed)
-    take = min(len(train_idx), 50000)
+    limit = len(train_idx) if max_points is None else max(1, int(max_points))
+    take = min(len(train_idx), limit)
     idx = train_idx if take >= len(train_idx) else np.sort(rng.choice(train_idx, size=take, replace=False))
     block = np.asarray(pca_coords[idx, :dims], dtype=np.float32)
     bins, center, _ = _bin_rows(block, low, high, viz_bins)

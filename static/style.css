@@ -208,6 +208,7 @@ textarea { width: 100%; resize: vertical; }
 .chart.scatter { height: 520px; }
 .chart.small { height: 190px; }
 .chart.mini { height: 235px; }
+.chart.universe { height: 660px; }
 
 .pca-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 16px; margin-bottom: 16px; }
 .pca-card { padding: 12px; }

@@ -998,8 +998,8 @@ class Runtime:
                 self._start_live_build(
                     checkpoint_path=selected_path,
                     step=self.model_step,
-                    full=False,
-                    label="sample",
+                    full=True,
+                    label="full",
                 )
 
             self.state.set_stage("activations", "Aktivierungen ...", 0.0)
@@ -1488,7 +1488,7 @@ class Runtime:
             "volle Artefakte gelten nicht mehr, Live-Scores werden berechnet."
         )
         started = self._start_live_build(
-            model=model, step=self.model_step, full=False, label="checkpoint"
+            model=model, step=self.model_step, full=True, label="checkpoint_full"
         )
         return {
             "ok": True,
@@ -1996,6 +1996,9 @@ class Runtime:
         sample: int = 1200,
         k: Optional[int] = None,
         token_idx: Optional[int] = None,
+        dims: int = 2,
+        include_points: bool = True,
+        max_points: Optional[int] = 50000,
     ) -> Dict[str, Any]:
         """PCA scatter + Voronoi regions for every active space/layer.
 
@@ -2050,6 +2053,17 @@ class Runtime:
             coords = load_pca_coords(cfg, s_space, s_layer, mmap_mode="r")
             dim = int(stats["dim"])
             pca_explained = [float(x) for x in stats["pca_explained"][:4]]
+            proj_dims = max(
+                2,
+                min(
+                    int(dims),
+                    3,
+                    int(coords.shape[1]),
+                    int(stats["pca_components"].shape[1]),
+                ),
+            )
+            comps3 = np.asarray(stats["pca_components"][:, :3], dtype=np.float32)
+            mean_vec = np.asarray(stats["pca_mean"], dtype=np.float32)
             rng = np.random.default_rng(
                 cfg.activations.seed + 7717 + 101 * s_layer + len(s_space)
             )
@@ -2086,10 +2100,16 @@ class Runtime:
                 vl = analyzer.layer(s_space, s_layer)
                 coarse = vl.coarse(k_req)
                 centroids = np.asarray(coarse["centroids"], dtype=np.float32)
-                comps = stats["pca_components"][:, :2]
-                centroids_pca = (
-                    (centroids - stats["pca_mean"][None, :]) @ comps
+                centroids_pca3 = (
+                    (centroids - mean_vec[None, :]) @ comps3
                 ).astype(np.float32)
+                if centroids_pca3.shape[1] < 3:
+                    centroids_pca3 = np.pad(
+                        centroids_pca3,
+                        ((0, 0), (0, 3 - centroids_pca3.shape[1])),
+                        mode="constant",
+                    )
+                centroids_pca = centroids_pca3[:, :proj_dims]
                 counts = np.asarray(coarse["cell_counts"], dtype=np.int64)
                 total = float(counts.sum()) if counts.size else 0.0
                 labels_all = np.asarray(coarse["labels_train"], dtype=np.int64)
@@ -2110,7 +2130,10 @@ class Runtime:
                             "count": int(counts[cid]),
                             "fraction": float(counts[cid] / total) if total else 0.0,
                             "center": [
-                                float(v) for v in centroids_pca[cid][:2]
+                                float(v) for v in centroids_pca[cid][:proj_dims]
+                            ],
+                            "center3": [
+                                float(v) for v in centroids_pca3[cid][:3]
                             ],
                             "token_id": tok_id,
                             "token": decode_token(self.tokenizer, tok_id)
@@ -2128,14 +2151,22 @@ class Runtime:
                     stats,
                     coords,
                     train_idx,
+                    dims_override=3,
+                    max_points=max_points,
                 )
                 for cell in viz.get("cells", []):
+                    center_vals = [
+                        float(v) for v in cell.get("center", [])[:3]
+                    ]
+                    while len(center_vals) < 3:
+                        center_vals.append(0.0)
                     cells.append(
                         {
                             "cluster_id": int(cell.get("key", len(cells))),
                             "count": int(cell.get("count", 0)),
                             "fraction": float(cell.get("fraction", 0.0)),
-                            "center": [float(v) for v in cell.get("center", [])[:2]],
+                            "center": center_vals[:proj_dims],
+                            "center3": center_vals,
                             "token_id": None,
                             "token": "",
                             "radius_q95": None,
@@ -3069,7 +3100,13 @@ class Runtime:
                         gap_max = max(gap_max, gap)
                     slot = per_space.setdefault(
                         space,
-                        {"coverage_exact": [], "coverage_coarse": [], "gap_ratio": []},
+                        {
+                            "coverage_exact": [],
+                            "coverage_coarse": [],
+                            "gap_ratio": [],
+                            "p_nn": [],
+                            "p_cell": [],
+                        },
                     )
                     if exact.get("covered_exact") is not None:
                         slot["coverage_exact"].append(1.0 if exact["covered_exact"] else 0.0)
@@ -3077,6 +3114,10 @@ class Runtime:
                         slot["coverage_coarse"].append(1.0 if coarse["covered_coarse"] else 0.0)
                     if exact.get("coverage_ratio") is not None:
                         slot["gap_ratio"].append(max(0.0, float(exact["coverage_ratio"]) - 1.0))
+                    if exact.get("nn_percentile") is not None:
+                        slot["p_nn"].append(float(exact["nn_percentile"]))
+                    if coarse.get("p_cell") is not None:
+                        slot["p_cell"].append(float(coarse["p_cell"]))
                     lkey = f"{space}:L{layer}"
                     lslot = per_layer.setdefault(
                         lkey,
@@ -3087,6 +3128,8 @@ class Runtime:
                             "coverage_exact": [],
                             "coverage_coarse": [],
                             "gap_ratio": [],
+                            "p_nn": [],
+                            "p_cell": [],
                             "hit": set(),
                             "hit_counts": {},
                         },
@@ -3097,6 +3140,10 @@ class Runtime:
                         lslot["coverage_coarse"].append(1.0 if coarse["covered_coarse"] else 0.0)
                     if exact.get("coverage_ratio") is not None:
                         lslot["gap_ratio"].append(max(0.0, float(exact["coverage_ratio"]) - 1.0))
+                    if exact.get("nn_percentile") is not None:
+                        lslot["p_nn"].append(float(exact["nn_percentile"]))
+                    if coarse.get("p_cell") is not None:
+                        lslot["p_cell"].append(float(coarse["p_cell"]))
                     cid = int(coarse["cluster_id"])
                     lslot["hit"].add(cid)
                     lslot["hit_counts"][cid] = lslot["hit_counts"].get(cid, 0) + 1
@@ -3121,11 +3168,24 @@ class Runtime:
                     "coverage_exact": [],
                     "coverage_coarse": [],
                     "gap_ratio": [],
+                    "p_nn": [],
+                    "p_cell": [],
                     "hit": set(),
                     "hit_counts": {},
                 }
                 hit = lslot.pop("hit")
                 hit_counts = lslot.pop("hit_counts")
+                layer_nn = lslot.get("p_nn") or []
+                layer_pcell = lslot.get("p_cell") or []
+                layer_cluster = None
+                if layer_nn or layer_pcell:
+                    layer_cluster = 1.0 - (
+                        0.6 * float(np.mean(layer_nn))
+                        + 0.4 * float(np.mean(layer_pcell))
+                    ) if layer_nn and layer_pcell else (
+                        1.0 - float(np.mean(layer_nn))
+                        if layer_nn else 1.0 - float(np.mean(layer_pcell))
+                    )
                 per_layer[key] = {
                     "space": lslot.get("space", layer_info.get("space")),
                     "layer": lslot.get("layer", layer_info.get("layer")),
@@ -3136,6 +3196,9 @@ class Runtime:
                     "coverage_exact": float(np.mean(lslot["coverage_exact"])) if lslot["coverage_exact"] else None,
                     "coverage_coarse": float(np.mean(lslot["coverage_coarse"])) if lslot["coverage_coarse"] else None,
                     "gap_ratio_mean": float(np.mean(lslot["gap_ratio"])) if lslot["gap_ratio"] else None,
+                    "nn_percentile_mean": float(np.mean(layer_nn)) if layer_nn else None,
+                    "coarse_p_cell_mean": float(np.mean(layer_pcell)) if layer_pcell else None,
+                    "cluster_likeness": layer_cluster,
                     "hit_counts": [
                         {"cluster_id": cid, "hit_count": hc}
                         for cid, hc in sorted(hit_counts.items(), key=lambda x: -x[1])
@@ -3162,6 +3225,28 @@ class Runtime:
                     "gap_ratio_mean": (
                         float(np.mean(slot["gap_ratio"])) if slot["gap_ratio"] else None
                     ),
+                    "nn_percentile_mean": (
+                        float(np.mean(slot["p_nn"])) if slot.get("p_nn") else None
+                    ),
+                    "coarse_p_cell_mean": (
+                        float(np.mean(slot["p_cell"])) if slot.get("p_cell") else None
+                    ),
+                    "cluster_likeness": (
+                        1.0 - (
+                            0.6 * float(np.mean(slot["p_nn"]))
+                            + 0.4 * float(np.mean(slot["p_cell"]))
+                        )
+                        if slot.get("p_nn") and slot.get("p_cell")
+                        else (
+                            1.0 - float(np.mean(slot["p_nn"]))
+                            if slot.get("p_nn")
+                            else (
+                                1.0 - float(np.mean(slot["p_cell"]))
+                                if slot.get("p_cell")
+                                else None
+                            )
+                        )
+                    ),
                 }
                 for space, slot in per_space.items()
             }
@@ -3186,6 +3271,7 @@ class Runtime:
                 "nn_likeness": nn_likeness,
                 "coarse_likeness": coarse_likeness,
                 "train_likeness": train_likeness,
+                "cluster_likeness": train_likeness,
                 "layers": per_layer,
             }
 
@@ -3473,6 +3559,9 @@ class Runtime:
                 risk = model_risk
             else:
                 risk = None
+            per_cluster = vs.get("train_likeness")
+            if per_cluster is None:
+                per_cluster = vs.get("cluster_likeness")
             merge = {
                 "coverage_exact": cov,
                 "coverage_coarse": coarse,
@@ -3484,7 +3573,9 @@ class Runtime:
                 "model_risk": model_risk,
                 "hallucination_risk": risk,
                 "risk_label": risk_label(risk),
-                "train_likeness": None if risk is None else 1.0 - risk,
+                "cluster_likeness": per_cluster,
+                "train_likeness": per_cluster,
+                "risk_based_likeness": None if risk is None else 1.0 - risk,
                 "exact_train_context": exact_train,
                 "context_split": (context_info or {}).get("split"),
             }
@@ -3502,19 +3593,28 @@ class Runtime:
             if isinstance(seg, dict) and seg.get("hallucination_risk") is not None
         ]
         top_risk = max(float(v) for v in segment_risks) if segment_risks else None
-        selected = "overall"
-        label = risk_label(top_risk)
+        risk_text = risk_label(top_risk)
+        selected_likeness = (sentence.get(selected) or {}).get("train_likeness")
+        if selected_likeness is None:
+            likeness_label = "keine Cluster-Daten"
+        elif selected_likeness >= 0.85:
+            likeness_label = "sehr nah an den Trainingsclustern"
+        elif selected_likeness >= 0.65:
+            likeness_label = "nah an den Trainingsclustern"
+        elif selected_likeness >= 0.4:
+            likeness_label = "teilweise vertraut / unsicher"
+        else:
+            likeness_label = "weit weg von den Trainingsclustern"
         coverage = (sentence.get("overall") or {}).get("coverage_exact")
         sentence["feature_coverage_exact"] = coverage
         sentence["exact_train_context"] = bool(
             context_info and context_info.get("found") and context_info.get("split") == "train"
         )
         sentence["hallucination_risk"] = top_risk
-        sentence["risk_label"] = label
-        sentence["train_likeness"] = (
-            None if top_risk is None else 1.0 - float(top_risk)
-        )
-        sentence["train_likeness_label"] = label
+        sentence["risk_label"] = risk_text
+        sentence["train_likeness"] = selected_likeness
+        sentence["cluster_likeness"] = selected_likeness
+        sentence["train_likeness_label"] = likeness_label
         sentence["train_likeness_scope"] = selected
         sentence["train_likeness_prompt"] = (sentence.get("prompt") or {}).get(
             "train_likeness"
@@ -3526,24 +3626,148 @@ class Runtime:
             "train_likeness"
         )
         sentence["explain"] = {
+            "cluster_likeness": "1 - mean(0.6*p_nn + 0.4*p_cell) über alle Tokens/Layer",
+            "p_nn": "Perzentil der Distanz zum nächsten Trainings-Seed innerhalb der Kalibrierung",
+            "p_cell": "Perzentil der Distanz zum Zentrum der getroffenen Voronoi-Region innerhalb der Region",
             "coverage_risk": "0.6*(1-coverage_exact)+0.4*min(1,gap_ratio_mean)",
             "model_risk": "1-model_likelihood_percentile",
-            "hallucination_risk": "0.5*coverage_risk+0.5*model_risk (Prompt bei exaktem Trainingskontext: coverage_risk)",
+            "hallucination_risk": "0.5*coverage_risk+0.5*model_risk",
             "aggregate": "max(prompt,generated,overall)",
-            "train_likeness": "1-hallucination_risk",
             "prompt_aligned": bool(context_info and context_info.get("found")),
             "prompt_exact_train": bool(context_info and context_info.get("found") and context_info.get("split") == "train"),
         }
         summary["train_likeness"] = sentence["train_likeness"]
-        summary["train_likeness_label"] = label
+        summary["cluster_likeness"] = sentence["train_likeness"]
+        summary["train_likeness_label"] = likeness_label
         summary["train_likeness_scope"] = selected
         summary["coverage_exact"] = coverage
         summary["hallucination_risk"] = top_risk
-        summary["risk_label"] = label
+        summary["risk_label"] = risk_text
         summary["exact_train_context"] = bool(
             context_info and context_info.get("found") and context_info.get("split") == "train"
         )
         voronoi["summary"] = summary
+
+    def _sentence_breakdown(self, out_tokens: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Split the prompt+generated text into sentences and score each one.
+
+        The score is the same per-cluster percentile used for the headline:
+        each token/layer contributes ``1 - (0.6*p_nn + 0.4*p_cell)`` where
+        ``p_nn`` and ``p_cell`` are empirical percentiles inside the training
+        data / Voronoi cell.  No binary coverage or exact-train shortcut.
+        """
+        if not out_tokens:
+            return []
+        starts: List[int] = []
+        ends: List[int] = []
+        parts: List[str] = []
+        cursor = 0
+        for token in out_tokens:
+            display = token.get("display")
+            if display is None:
+                display = token.get("token") or ""
+            display = str(display)
+            starts.append(cursor)
+            cursor += len(display)
+            ends.append(cursor)
+            parts.append(display)
+        text = "".join(parts)
+        if not text.strip():
+            return []
+
+        spans: List[Tuple[int, int]] = []
+        start = 0
+        for match in re.finditer(r"(?<=[.!?])\s+|\n+", text):
+            end = match.start()
+            if text[start:end].strip():
+                spans.append((start, end))
+            start = match.end()
+        if start < len(text) and text[start:].strip():
+            spans.append((start, len(text)))
+        if not spans:
+            spans = [(0, len(text))]
+
+        sentences: List[Dict[str, Any]] = []
+        for s_start, s_end in spans:
+            token_positions = [
+                i
+                for i, (t_start, t_end) in enumerate(zip(starts, ends))
+                if t_end > s_start and t_start < s_end
+            ]
+            if not token_positions:
+                continue
+            layer_acc: Dict[str, Dict[str, Any]] = {}
+            token_scores: List[float] = []
+            for i in token_positions:
+                token = out_tokens[i]
+                token_vals: List[float] = []
+                for key, item in (token.get("voronoi") or {}).items():
+                    exact = item.get("exact") or {}
+                    coarse = item.get("coarse") or {}
+                    p_nn = exact.get("nn_percentile")
+                    p_cell = coarse.get("p_cell")
+                    components: List[Tuple[float, float]] = []
+                    if p_nn is not None:
+                        components.append((0.6, 1.0 - float(p_nn)))
+                    if p_cell is not None:
+                        components.append((0.4, 1.0 - float(p_cell)))
+                    if not components:
+                        continue
+                    weight = sum(w for w, _ in components)
+                    value = sum(w * v for w, v in components) / weight
+                    token_vals.append(value)
+                    acc = layer_acc.setdefault(
+                        key,
+                        {
+                            "space": item.get("space"),
+                            "layer": item.get("layer"),
+                            "p_nn": [],
+                            "p_cell": [],
+                            "clusters": set(),
+                            "values": [],
+                        },
+                    )
+                    if p_nn is not None:
+                        acc["p_nn"].append(float(p_nn))
+                    if p_cell is not None:
+                        acc["p_cell"].append(float(p_cell))
+                    if coarse.get("cluster_id") is not None:
+                        acc["clusters"].add(int(coarse["cluster_id"]))
+                    acc["values"].append(value)
+                if token_vals:
+                    token_scores.append(float(np.mean(token_vals)))
+            layers_out: Dict[str, Any] = {}
+            for key, acc in layer_acc.items():
+                layers_out[key] = {
+                    "space": acc["space"],
+                    "layer": acc["layer"],
+                    "n": len(acc["values"]),
+                    "cluster_likeness": float(np.mean(acc["values"])) if acc["values"] else None,
+                    "nn_percentile_mean": float(np.mean(acc["p_nn"])) if acc["p_nn"] else None,
+                    "coarse_p_cell_mean": float(np.mean(acc["p_cell"])) if acc["p_cell"] else None,
+                    "clusters": sorted(acc["clusters"]),
+                }
+            kinds = [out_tokens[i].get("kind") for i in token_positions]
+            if kinds and all(k == "generated" for k in kinds):
+                kind = "generated"
+            elif kinds and all(k == "prompt" for k in kinds):
+                kind = "prompt"
+            else:
+                kind = "mixed"
+            sentences.append(
+                {
+                    "text": text[s_start:s_end].strip(),
+                    "kind": kind,
+                    "n_tokens": len(token_positions),
+                    "token_index_start": int(token_positions[0]),
+                    "token_index_end": int(token_positions[-1] + 1),
+                    "char_start": int(s_start),
+                    "char_end": int(s_end),
+                    "cluster_likeness": float(np.mean(token_scores)) if token_scores else None,
+                    "layers": layers_out,
+                }
+            )
+        return sentences
 
     def _sample_next(
         self,
@@ -3955,6 +4179,10 @@ class Runtime:
         calibration = self._likelihood_calibration(model)
         sentence = self._sentence_summary(out_tokens, calibration, prompt)
         self._merge_risk(sentence, voronoi, context_info)
+        sentence["sentences"] = self._sentence_breakdown(out_tokens)
+        sentence["text"] = prompt_text + gen_text
+        sentence["prompt_text"] = prompt_text
+        sentence["generated_text"] = gen_text
         return {
             "prompt": prompt,
             "context": jsonable(context_info),

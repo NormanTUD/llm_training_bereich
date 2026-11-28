@@ -151,9 +151,24 @@ class AppHandler(BaseHTTPRequestHandler):
                 k = int(k_raw) if k_raw not in {None, ""} else None
                 token_raw = self._qstr(q, "token")
                 token_idx = int(token_raw) if token_raw not in {None, ""} else None
+                dims = self._qint(q, "dims", 2)
+                include_points = self._qstr(q, "points", "1") not in {"0", "false", "no"}
+                max_raw = self._qstr(q, "max_points")
+                if max_raw in {"all", "0"}:
+                    max_points = None
+                elif max_raw in {None, ""}:
+                    max_points = 50000
+                else:
+                    max_points = int(max_raw)
                 self._send_json(
                     self.runtime.pca_layer_overview(
-                        space=space, sample=sample, k=k, token_idx=token_idx
+                        space=space,
+                        sample=sample,
+                        k=k,
+                        token_idx=token_idx,
+                        dims=dims,
+                        include_points=include_points,
+                        max_points=max_points,
                     )
                 )
                 return

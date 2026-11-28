@@ -631,14 +631,13 @@
           <label class="check"><input type="checkbox" id="genUseContext" checked> Trainingskontext automatisch</label>
         </div>
         <div class="row gap">
-          <button id="btnGenerate" class="btn primary">Vervollständigen (Wort für Wort)</button>
-          <button id="btnEvaluate" class="btn ghost">Nur analysieren</button>
+          <button id="btnGenerate" class="btn primary">Vervollständigen &amp; messen</button>
           <span id="genSpinner" class="spinner hidden"></span>
         </div>
         <p class="hint" id="genReadiness"></p>
         <p class="hint">
-          „Vervollständigen“ generiert Token für Token. „Nur analysieren“ schiebt den
-          Prompt durch das Modell und zeigt die Cluster-/Novelty-Werte der Prompt-Tokens.
+          Jede Analyse generiert sofort die Fortsetzung und misst dabei Prompt und
+          Generierung Token für Token anhand der empirischen Voronoi-Cluster.
         </p>
       </div>
       <div class="card">
@@ -669,13 +668,18 @@
         </div>
       </div>
       <div class="progress"><div id="sentenceProgress" class="progress-fill"></div></div>
+      <div id="sentenceText" class="text-preview" style="margin-top:10px"></div>
       <div class="table-wrap" style="margin-top:10px">
         <table id="sentenceTable" class="data-table"></table>
       </div>
+      <h3 style="margin-top:14px">Sätze einzeln</h3>
+      <div class="table-wrap">
+        <table id="sentenceBreakdown" class="data-table"></table>
+      </div>
       <div id="sentenceExcerpt" class="text-preview" style="margin-top:10px; display:none"></div>
       <div class="formula-inline">
-        <div class="math" data-tex="\text{coverage\_risk}=0.6(1-\text{coverage\_exact})+0.4\min(1,\text{gap\_ratio})"></div>
-        <div class="math" data-tex="\text{hallucination\_risk}=0.5\,\text{coverage\_risk}+0.5(1-p_{\text{likelihood}})"></div>
+        <div class="math" data-tex="\text{cluster\_likeness}=1-\operatorname{mean}_{t,\ell}\left(0.6\,p_{nn}+0.4\,p_{cell}\right)"></div>
+        <div class="math" data-tex="p_{nn}=\text{Perzentil der Seed-Distanz},\qquad p_{cell}=\text{Perzentil innerhalb der Voronoi-Region}"></div>
       </div>
     </div>
 
@@ -693,6 +697,35 @@
       </div>
     </div>
 
+    <div class="card">
+      <div class="card-head">
+        <h2>3D-Universum · alle Layer</h2>
+        <div class="row gap">
+          <span class="hint" id="universeHint">Layer-Würfel mit PCA-Seifenblasen</span>
+          <button id="btnUniverseBuild" class="btn">Für aktuelles Modell (alle Tokens) berechnen</button>
+          <button id="btnUniverseReload" class="btn ghost">Ansicht neu laden</button>
+        </div>
+      </div>
+      <div class="controls compact">
+        <label class="check"><input type="checkbox" id="universeBubbles" checked> Seifenblasen</label>
+        <label class="check"><input type="checkbox" id="universePaths" checked> Token-Pfade</label>
+        <label class="check"><input type="checkbox" id="universeLabels" checked> Layer-Labels</label>
+        <label>Pfad-Space
+          <select id="universeSpace"><option value="residual">Residualstrom</option></select>
+        </label>
+        <span class="badge muted" id="universeSource">–</span>
+        <span class="hint" id="universeStatus"></span>
+      </div>
+      <canvas id="genUniverse" class="chart universe"></canvas>
+      <div class="legend" id="universeLegend"></div>
+      <p class="hint">
+        Unten Layer 0 (Embedding), darüber die weiteren Layer. Jeder Würfel hat seine
+        eigene 3D-PCA; die Blasen sind grobe Voronoi-Regionen, Größe aus Radius/Zellanzahl
+        und Farbe aus der Häufigkeit über den gesamten Korpus. Pfade verbinden die
+        Aktivierungen eines Tokens durch die Layer. Mausziehen dreht, Mausrad zoomt.
+      </p>
+    </div>
+
     <div class="grid two">
       <div class="card">
         <div class="card-head">
@@ -703,7 +736,7 @@
       </div>
       <div class="card">
         <div class="card-head">
-          <h2>Trajektorie</h2>
+          <h2>2D-Trajektorie</h2>
           <span class="hint" id="genScatterHint"></span>
         </div>
         <canvas id="genScatter" class="chart scatter"></canvas>

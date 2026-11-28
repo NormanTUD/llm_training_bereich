@@ -73,6 +73,15 @@ const S = {
   layerPcaShowTokens: false,
   layerPcaShowGen: true,
   layerPcaReq: 0,
+  universe: null,
+  universeLoading: false,
+  universeReq: 0,
+  universeK: 64,
+  universeSpace: "residual",
+  universeShowBubbles: true,
+  universeShowPaths: true,
+  universeShowLabels: true,
+  universeRot: { rx: -0.28, ry: 0.62, zoom: 1 },
 };
 
 const $ = (id) => document.getElementById(id);
@@ -242,9 +251,12 @@ function initTabs() {
         if (S.voronoiLayerData) renderVoronoi();
         else loadVoronoiLayers();
       }
-      if (tab === "generator" && S.generation) {
-        renderGenerationCharts();
-        renderGenVoronoi();
+      if (tab === "generator") {
+        if (S.generation) {
+          renderGenerationCharts();
+          renderGenVoronoi();
+        }
+        if (!S.universe) loadUniverse();
       }
       if (tab === "training") {
         if (S.training) renderTraining();
@@ -426,7 +438,22 @@ function initControls() {
   });
 
   $("btnGenerate").addEventListener("click", () => runGeneration(false));
-  $("btnEvaluate").addEventListener("click", () => runGeneration(true));
+  if ($("btnUniverseBuild")) $("btnUniverseBuild").addEventListener("click", () => buildUniverse(true));
+  if ($("btnUniverseReload")) $("btnUniverseReload").addEventListener("click", () => loadUniverse());
+  ["universeBubbles", "universePaths", "universeLabels"].forEach((id) => {
+    const el = $(id);
+    if (!el) return;
+    el.addEventListener("change", () => {
+      S.universeShowBubbles = $("universeBubbles")?.checked ?? true;
+      S.universeShowPaths = $("universePaths")?.checked ?? true;
+      S.universeShowLabels = $("universeLabels")?.checked ?? true;
+      if (S.universe) renderUniverseCharts();
+    });
+  });
+  if ($("universeSpace")) $("universeSpace").addEventListener("change", () => {
+    S.universeSpace = $("universeSpace").value || "residual";
+    if (S.universe) renderUniverseCharts();
+  });
   $("genStepSlider").addEventListener("input", () => {
     S.step = Number($("genStepSlider").value);
     stopPlay();
@@ -439,6 +466,7 @@ function initControls() {
     if (S.lastTab === "generator" && S.generation) renderGenerationCharts();
     if (S.lastTab === "training" && S.training) renderTraining();
     if (S.lastTab === "layerpca" && S.layerPca) renderLayerPcaCharts();
+    if (S.lastTab === "generator" && S.universe) renderUniverseCharts();
   }, 140));
 }
 
@@ -1083,16 +1111,13 @@ async function loadLiveReady(st) {
     S.points = null;
     S.space = null;
     S.rawPoints = null;
+    S.universe = null;
     if (S.status) await loadSpace();
-    if (
-      S.generation
-      && !S.generation.scoring_available
-      && S.lastGenBody
-      && S.autoScoreBuild !== buildId
-    ) {
+    if (S.lastTab === "generator") loadUniverse();
+    if (S.generation && S.lastGenBody && S.autoScoreBuild !== buildId) {
       S.autoScoreBuild = buildId;
-      toast("Live-Scores sind bereit — Analyse wird automatisch aktualisiert.", "ok");
-      runGeneration(Boolean(S.lastGenBody.evaluate_only), S.lastGenBody);
+      toast("Neues Modell/Cluster bereit — Analyse wird automatisch neu gemessen.", "ok");
+      runGeneration(false, S.lastGenBody);
     }
   } catch (err) {
     if (err.readiness) renderReadiness(err.readiness);
@@ -1111,6 +1136,7 @@ async function pollStatus() {
     if (!st.ready && st.live?.ready) loadLiveReady(st);
     if (st.model_step !== S.lastModelStep) {
       S.lastModelStep = st.model_step;
+      S.universe = null;
       loadCheckpoints();
     }
     if (!["idle", "data", "ready"].includes(st.stage) && !S.dataset) loadDatasetOnly();
@@ -1916,6 +1942,419 @@ function renderLayerPcaTables() {
       $("lpcaNeighbors").innerHTML = chips || `<span class="hint">Keine Regionen gefunden.</span>`;
     }
   }
+}
+
+function frequencyColor(t, alpha = 1) {
+  t = clamp(Number(t) || 0, 0, 1);
+  const hue = 215 - 165 * t;
+  const light = 45 + 18 * t;
+  return alpha >= 1 ? `hsl(${hue} 88% ${light}%)` : `hsla(${hue}, 88%, ${light}%, ${alpha})`;
+}
+
+function populateUniverseSpaces(specs = []) {
+  const sel = $("universeSpace");
+  if (!sel) return;
+  const order = S.config?.activations?.spaces || ["residual", "attention", "mlp", "logits"];
+  const spaces = [...new Set(specs.map((s) => s.space))].sort(
+    (a, b) => (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99)
+  );
+  sel.innerHTML = spaces.map((space) => {
+    const label = space === "residual" ? "Residualstrom" : space === "mlp" ? "FFN / MLP" : space;
+    return `<option value="${escapeHtml(space)}">${escapeHtml(label)}</option>`;
+  }).join("");
+  if (!spaces.includes(S.universeSpace)) {
+    S.universeSpace = spaces.includes("residual") ? "residual" : spaces[0] || "residual";
+  }
+  sel.value = S.universeSpace;
+}
+
+async function loadUniverse() {
+  if (S.universeLoading) return;
+  const req = ++S.universeReq;
+  S.universeLoading = true;
+  if ($("universeStatus")) $("universeStatus").textContent = "lade Layer/PCA ...";
+  try {
+    const k = Number(S.universeK || S.config?.voronoi?.k_per_layer || 64);
+    const params = new URLSearchParams({
+      dims: "3",
+      points: "0",
+      max_points: "all",
+      sample: "200",
+      k: String(k),
+    });
+    const data = await api(`/api/pca/layers?${params.toString()}`);
+    if (req !== S.universeReq) return;
+    S.universe = data;
+    populateUniverseSpaces(data.specs || []);
+    if ($("universeSource")) {
+      const full = data.source === "full" || data.source_meta?.full;
+      $("universeSource").textContent = `${data.source === "live" ? "Live" : "Volle Daten"} · ${data.specs?.length || 0} Layer`;
+      $("universeSource").className = "badge " + (data.source === "full" ? "ok" : "warn");
+    }
+    if ($("universeStatus")) $("universeStatus").textContent = "";
+    renderUniverseCharts();
+  } catch (err) {
+    if (req !== S.universeReq) return;
+    if ($("universeStatus")) $("universeStatus").textContent = `Universum nicht verfügbar: ${err.message || err}`;
+  } finally {
+    if (req === S.universeReq) S.universeLoading = false;
+  }
+}
+
+async function buildUniverse() {
+  const fullReady = Boolean(S.status?.ready || (S.status?.live?.ready && S.status?.live?.meta?.full));
+  if (fullReady) {
+    await loadUniverse();
+    toast("Universum aus den aktuellen vollen Daten neu geladen.", "ok");
+    return;
+  }
+  if (!S.status?.model_ready) {
+    toast("Kein Modell geladen. Training starten oder Checkpoint laden.", "error");
+    return;
+  }
+  try {
+    if ($("btnUniverseBuild")) $("btnUniverseBuild").disabled = true;
+    await api("/api/live/build", { method: "POST", body: JSON.stringify({ full: true }) });
+    toast("Volles Universum für das aktuelle Modell wird im Hintergrund berechnet.", "ok");
+    pollStatus();
+  } catch (err) {
+    toast(`Universum-Berechnung fehlgeschlagen: ${err.message || err}`, "error");
+  } finally {
+    if ($("btnUniverseBuild")) $("btnUniverseBuild").disabled = false;
+  }
+}
+
+function renderUniverseCharts() {
+  const data = S.universe;
+  const canvas = $("genUniverse");
+  if (!canvas) return;
+  if (!data || !(data.specs || []).length) {
+    const { ctx, w, h } = setupCanvas(canvas);
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = "#080d13";
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = "#92a2b5";
+    ctx.font = "13px ui-sans-serif, system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("Noch keine Layer-Daten. Training/Checkpoint laden oder Universum berechnen.", w / 2, h / 2);
+    return;
+  }
+  drawUniverse3D(canvas, {
+    specs: data.specs,
+    generation: S.generation,
+    space: S.universeSpace,
+    showBubbles: S.universeShowBubbles,
+    showPaths: S.universeShowPaths,
+    showLabels: S.universeShowLabels,
+  });
+  if ($("universeLegend")) {
+    const items = [
+      ["seltene Region", frequencyColor(0)],
+      ["häufige Region", frequencyColor(1)],
+      ["aktueller Token-Pfad", "#fbbf24"],
+      ["Layer-Würfel", "rgba(146,162,181,0.55)"],
+    ];
+    $("universeLegend").innerHTML = items.map(([label, color]) => `
+      <span class="item"><span class="swatch" style="background:${color}"></span>${escapeHtml(label)}</span>
+    `).join("");
+  }
+}
+
+function universeSpecKey(spec) {
+  return `${spec.space}:L${spec.layer}`;
+}
+
+function drawUniverse3D(canvas, opts) {
+  const { ctx, w, h } = setupCanvas(canvas);
+  if (w < 20 || h < 20) return;
+  ctx.clearRect(0, 0, w, h);
+  ctx.fillStyle = "#070b10";
+  ctx.fillRect(0, 0, w, h);
+
+  const specs = (opts.specs || []).filter((s) => (s.cells || []).length || s.has_voronoi);
+  if (!specs.length) return;
+  const spaceOrder = S.config?.activations?.spaces || ["residual", "attention", "mlp", "logits"];
+  const layerIndices = [...new Set(specs.map((s) => Number(s.layer)))].sort((a, b) => a - b);
+  const spaceList = [...new Set(specs.map((s) => s.space))].sort(
+    (a, b) => (spaceOrder.indexOf(a) + 1 || 99) - (spaceOrder.indexOf(b) + 1 || 99)
+  );
+  const cubeSize = 1.0;
+  const gapX = 0.28;
+  const gapY = 0.38;
+  const positions = new Map();
+  specs.forEach((spec) => {
+    const li = layerIndices.indexOf(Number(spec.layer));
+    const si = spaceList.indexOf(spec.space);
+    const x = (si - (spaceList.length - 1) / 2) * (cubeSize + gapX);
+    const y = (li - (layerIndices.length - 1) / 2) * (cubeSize + gapY);
+    positions.set(universeSpecKey(spec), { x, y, z: 0, spec, li, si });
+  });
+
+  const allGenTokens = opts.generation?.tokens || [];
+  const stepLimit = Number.isFinite(Number(S.step)) ? Number(S.step) : allGenTokens.length;
+  const genTokens = allGenTokens.slice(0, Math.max(0, stepLimit));
+  const bounds = new Map();
+  specs.forEach((spec) => {
+    const key = universeSpecKey(spec);
+    const pts = [];
+    (spec.cells || []).forEach((cell) => {
+      const c = cell.center3 || cell.center || [];
+      if (c.length >= 3) pts.push([Number(c[0]), Number(c[1]), Number(c[2])]);
+      else if (c.length >= 2) pts.push([Number(c[0]), Number(c[1]), 0]);
+    });
+    genTokens.forEach((token) => {
+      const item = token.specs?.[key];
+      if (item?.pca?.length >= 2) {
+        pts.push([Number(item.pca[0]), Number(item.pca[1]), Number(item.pca[2] ?? 0)]);
+      }
+    });
+    if (!pts.length) {
+      bounds.set(key, { min: [-1, -1, -1], max: [1, 1, 1] });
+      return;
+    }
+    const min = [Infinity, Infinity, Infinity];
+    const max = [-Infinity, -Infinity, -Infinity];
+    pts.forEach((p) => {
+      for (let d = 0; d < 3; d++) {
+        if (Number.isFinite(p[d])) {
+          min[d] = Math.min(min[d], p[d]);
+          max[d] = Math.max(max[d], p[d]);
+        }
+      }
+    });
+    for (let d = 0; d < 3; d++) {
+      if (!Number.isFinite(min[d]) || !Number.isFinite(max[d]) || max[d] - min[d] < 1e-9) {
+        min[d] = -1;
+        max[d] = 1;
+      }
+      const pad = (max[d] - min[d]) * 0.06;
+      min[d] -= pad;
+      max[d] += pad;
+    }
+    bounds.set(key, { min, max });
+  });
+
+  const norm = (spec, pca) => {
+    const key = universeSpecKey(spec);
+    const b = bounds.get(key);
+    const out = [0, 0, 0];
+    for (let d = 0; d < 3; d++) {
+      const v = Number(pca?.[d] ?? 0);
+      out[d] = ((v - b.min[d]) / (b.max[d] - b.min[d])) - 0.5;
+    }
+    return out;
+  };
+
+  const extent = Math.max(
+    1.2,
+    ((Math.max(1, layerIndices.length) - 1) * (cubeSize + gapY) + cubeSize) / 2,
+    ((Math.max(1, spaceList.length) - 1) * (cubeSize + gapX) + cubeSize) / 2
+  );
+  const { rx, ry, zoom } = S.universeRot;
+  const cosY = Math.cos(ry), sinY = Math.sin(ry);
+  const cosX = Math.cos(rx), sinX = Math.sin(rx);
+  const cx = w / 2;
+  const cy = h / 2 + 8;
+  const scale = Math.min(w, h) * 0.42 * zoom / extent;
+  const project = (p) => {
+    const x1 = p[0] * cosY + p[2] * sinY;
+    const z1 = -p[0] * sinY + p[2] * cosY;
+    const y1 = p[1] * cosX - z1 * sinX;
+    const z2 = p[1] * sinX + z1 * cosX;
+    const persp = 1 / (1 - z2 * 0.10);
+    return { px: cx + x1 * scale * persp, py: cy - y1 * scale * persp, depth: z2, persp };
+  };
+  const local = (pos, p) => [pos.x + p[0], pos.y + p[1], pos.z + p[2]];
+
+  const cubeCorners = [
+    [-0.5, -0.5, -0.5], [0.5, -0.5, -0.5], [0.5, 0.5, -0.5], [-0.5, 0.5, -0.5],
+    [-0.5, -0.5, 0.5], [0.5, -0.5, 0.5], [0.5, 0.5, 0.5], [-0.5, 0.5, 0.5],
+  ];
+  const cubeEdges = [
+    [0,1],[1,2],[2,3],[3,0],[4,5],[5,6],[6,7],[7,4],[0,4],[1,5],[2,6],[3,7],
+  ];
+
+  positions.forEach((pos) => {
+    const corners = cubeCorners.map((c) => project(local(pos, c)));
+    ctx.strokeStyle = "rgba(120,150,180,0.26)";
+    ctx.lineWidth = 1;
+    cubeEdges.forEach(([a, b]) => {
+      ctx.beginPath();
+      ctx.moveTo(corners[a].px, corners[a].py);
+      ctx.lineTo(corners[b].px, corners[b].py);
+      ctx.stroke();
+    });
+    if (opts.showLabels) {
+      const labelPos = project(local(pos, [0, 0.63, 0]));
+      ctx.fillStyle = "rgba(203,213,225,0.85)";
+      ctx.font = "10px ui-monospace, monospace";
+      ctx.textAlign = "center";
+      const n = pos.spec.space === "mlp" ? "FFN" : pos.spec.space;
+      ctx.fillText(`${n} L${pos.spec.layer}`, labelPos.px, labelPos.py);
+    }
+  });
+
+  const globalMaxFraction = Math.max(
+    0.0001,
+    ...specs.flatMap((spec) => (spec.cells || []).map((c) => Number(c.fraction) || 0))
+  );
+  const bubbleDraws = [];
+  if (opts.showBubbles) {
+    positions.forEach((pos) => {
+      (pos.spec.cells || []).forEach((cell) => {
+        const c = cell.center3 || cell.center || [];
+        if (c.length < 2) return;
+        const p = local(pos, norm(pos.spec, c));
+        const projected = project(p);
+        const frac = Number(cell.fraction) || 0;
+        const t = Math.sqrt(frac / globalMaxFraction);
+        const radiusWorld = 0.028 + 0.12 * Math.sqrt(frac / globalMaxFraction);
+        const radiusPx = Math.max(1.5, radiusWorld * scale * projected.persp);
+        bubbleDraws.push({
+          px: projected.px,
+          py: projected.py,
+          r: radiusPx,
+          depth: projected.depth,
+          color: frequencyColor(t),
+          cell,
+          spec: pos.spec,
+        });
+      });
+    });
+    bubbleDraws.sort((a, b) => a.depth - b.depth);
+    bubbleDraws.forEach((b) => {
+      const t = Math.sqrt((Number(b.cell?.fraction) || 0) / globalMaxFraction);
+      const grad = ctx.createRadialGradient(b.px - b.r * 0.32, b.py - b.r * 0.32, b.r * 0.12, b.px, b.py, b.r);
+      grad.addColorStop(0, frequencyColor(t, 0.92));
+      grad.addColorStop(1, frequencyColor(t, 0.24));
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(b.px, b.py, b.r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "rgba(255,255,255,0.18)";
+      ctx.lineWidth = 0.7;
+      ctx.stroke();
+    });
+  }
+
+  const pathSpecs = specs
+    .filter((spec) => spec.space === opts.space)
+    .sort((a, b) => Number(a.layer) - Number(b.layer));
+  if (opts.showPaths && genTokens.length && pathSpecs.length) {
+    const paths = [];
+    genTokens.forEach((token, ti) => {
+      const pts = [];
+      pathSpecs.forEach((spec) => {
+        const item = token.specs?.[universeSpecKey(spec)];
+        const pca = item?.pca;
+        if (!pca || pca.length < 2) return;
+        const pos = positions.get(universeSpecKey(spec));
+        if (!pos) return;
+        pts.push({
+          ...project(local(pos, norm(spec, pca))),
+          spec,
+          item,
+        });
+      });
+      if (pts.length > 1) paths.push({ token, ti, pts });
+    });
+    paths.forEach(({ token, ti, pts }) => {
+      const current = S.selectedGen?.i === ti || (S.selectedGen == null && ti === genTokens.length - 1);
+      ctx.strokeStyle = current ? "rgba(251,191,36,0.95)" : "rgba(147,197,253,0.22)";
+      ctx.lineWidth = current ? 2.4 : 0.9;
+      ctx.beginPath();
+      pts.forEach((p, i) => {
+        if (i === 0) ctx.moveTo(p.px, p.py);
+        else ctx.lineTo(p.px, p.py);
+      });
+      ctx.stroke();
+      if (current) {
+        pts.forEach((p) => {
+          ctx.fillStyle = "#fbbf24";
+          ctx.strokeStyle = "#0b0f14";
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.arc(p.px, p.py, 4, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        });
+        const last = pts[pts.length - 1];
+        const label = String(token.display ?? token.token ?? "").trim();
+        if (label && last) {
+          ctx.font = "10px ui-monospace, monospace";
+          ctx.textAlign = "left";
+          ctx.lineWidth = 3;
+          ctx.strokeStyle = "rgba(8,13,19,0.9)";
+          ctx.strokeText(label, last.px + 7, last.py - 7);
+          ctx.fillStyle = "#fde68a";
+          ctx.fillText(label, last.px + 7, last.py - 7);
+        }
+      }
+    });
+  }
+
+  ctx.fillStyle = "rgba(146,162,181,0.9)";
+  ctx.font = "10px ui-sans-serif, system-ui, sans-serif";
+  ctx.textAlign = "left";
+  ctx.fillText("3D · ziehen zum Drehen · Mausrad zoomt · Doppelklick reset", 12, 18);
+
+  canvas._universeBubbles = bubbleDraws;
+  attachUniverseInteractions(canvas);
+}
+
+function attachUniverseInteractions(canvas) {
+  const tip = $("tooltip");
+  canvas.onmousedown = () => { canvas._dragMoved = 0; };
+  canvas.onmousemove = (ev) => {
+    if (ev.buttons === 1) {
+      const dx = ev.movementX || 0;
+      const dy = ev.movementY || 0;
+      canvas._dragMoved = (canvas._dragMoved || 0) + Math.abs(dx) + Math.abs(dy);
+      S.universeRot.ry += dx * 0.008;
+      S.universeRot.rx = clamp(S.universeRot.rx + dy * 0.008, -1.45, 1.45);
+      renderUniverseCharts();
+      return;
+    }
+    const bubbles = canvas._universeBubbles || [];
+    if (!bubbles.length) return;
+    const r = canvas.getBoundingClientRect();
+    const mx = ev.clientX - r.left;
+    const my = ev.clientY - r.top;
+    let best = null;
+    let bestD = Infinity;
+    for (const b of bubbles) {
+      const d = (b.px - mx) ** 2 + (b.py - my) ** 2;
+      if (d <= b.r * b.r && d < bestD) {
+        bestD = d;
+        best = b;
+      }
+    }
+    if (!best) {
+      tip.classList.add("hidden");
+      canvas.style.cursor = "grab";
+      return;
+    }
+    canvas.style.cursor = "pointer";
+    const cell = best.cell || {};
+    tip.innerHTML = `<div><strong>${escapeHtml(best.spec.space)} L${best.spec.layer}</strong> · Region ${cell.cluster_id ?? "–"}</div>
+      <div class="mono">${cell.token ? `${escapeHtml(String(cell.token).trim())} · ` : ""}Häufigkeit ${fmtPct(cell.fraction)}</div>
+      <div class="mono">${Number(cell.count || 0).toLocaleString("de-DE")} Tokens</div>`;
+    tip.style.left = `${ev.clientX + 14}px`;
+    tip.style.top = `${ev.clientY + 14}px`;
+    tip.classList.remove("hidden");
+  };
+  canvas.onmouseleave = () => { tip.classList.add("hidden"); canvas.style.cursor = "grab"; };
+  canvas.onwheel = (ev) => {
+    ev.preventDefault();
+    const factor = ev.deltaY < 0 ? 1.1 : 0.9;
+    S.universeRot.zoom = clamp(S.universeRot.zoom * factor, 0.35, 3.2);
+    renderUniverseCharts();
+  };
+  canvas.ondblclick = () => {
+    S.universeRot = { rx: -0.28, ry: 0.62, zoom: 1 };
+    renderUniverseCharts();
+  };
+  canvas.style.cursor = "grab";
 }
 
 function scheduleClusterApply() {
@@ -3756,7 +4195,7 @@ function renderGenAllLayers() {
 
 async function runGeneration(evaluateOnly, bodyOverride = null) {
   stopPlay();
-  const btn = evaluateOnly ? $("btnEvaluate") : $("btnGenerate");
+  const btn = $("btnGenerate");
   const spinner = $("genSpinner");
   btn.disabled = true;
   spinner.classList.remove("hidden");
@@ -3764,11 +4203,11 @@ async function runGeneration(evaluateOnly, bodyOverride = null) {
   try {
     const body = bodyOverride || {
       prompt: $("genPrompt").value,
-      max_tokens: Number($("genMax").value) || 0,
+      max_tokens: Math.max(1, Number($("genMax").value) || 30),
       temperature: Number($("genTemp").value),
       top_k: Number($("genTopK").value) || 40,
       seed: Number($("genSeed").value) || 42,
-      evaluate_only: evaluateOnly,
+      evaluate_only: false,
       use_training_context: $("genUseContext") ? $("genUseContext").checked : true,
     };
     S.lastGenBody = body;
@@ -3783,6 +4222,10 @@ async function runGeneration(evaluateOnly, bodyOverride = null) {
     renderGeneration();
     await renderGenerationCharts();
     renderGenVoronoi();
+    if (S.lastTab === "generator") {
+      if (S.universe) renderUniverseCharts();
+      else loadUniverse();
+    }
     const source = res.voronoi?.source || S.voronoiSource;
     if (!S.voronoiLayers.length || !S.voronoiLayerData || (source && S.voronoiSource !== source)) {
       await loadVoronoiLayers();
@@ -3857,7 +4300,7 @@ function renderGeneration() {
     const btn = document.createElement("button");
     btn.className = "btn small";
     btn.textContent = "Feature-Space-Scores jetzt holen";
-    btn.addEventListener("click", () => runGeneration(Boolean(g.evaluate_only)));
+    btn.addEventListener("click", () => runGeneration(false, S.lastGenBody));
     note.appendChild(text);
     note.appendChild(btn);
     $("genOverall").appendChild(note);
@@ -3900,8 +4343,9 @@ function segmentTrainLikeness(seg) {
 
 function renderSentenceLikeness(g) {
   if (!$("sentenceScore")) return;
-  const s = g?.voronoi?.summary;
-  if (!g || !s) {
+  const sent = g?.sentence || {};
+  const s = { ...(g?.voronoi?.summary || {}), ...sent };
+  if (!g || !g.voronoi?.summary) {
     $("sentenceScore").textContent = "–";
     $("sentenceScore").style.color = "var(--muted)";
     $("sentenceLabel").textContent = "Voronoi-Daten noch nicht verfügbar";
@@ -3909,10 +4353,11 @@ function renderSentenceLikeness(g) {
     $("sentenceHint").textContent = "";
     $("sentenceProgress").style.width = "0%";
     $("sentenceTable").innerHTML = `<tbody><tr><td class="hint">Noch keine Voronoi-Generierung.</td></tr></tbody>`;
+    if ($("sentenceBreakdown")) $("sentenceBreakdown").innerHTML = `<tbody><tr><td class="hint">Noch keine Sätze.</td></tr></tbody>`;
+    if ($("sentenceText")) $("sentenceText").innerHTML = `<span class="hint">Noch kein Text.</span>`;
     $("sentenceExcerpt").style.display = "none";
     return;
   }
-  const risk = s.hallucination_risk;
   const score = s.train_likeness;
   if (score == null) {
     $("sentenceScore").textContent = "–";
@@ -3924,15 +4369,24 @@ function renderSentenceLikeness(g) {
     $("sentenceProgress").style.width = `${100 * score}%`;
   }
   const scopeLabel = s.train_likeness_scope === "generated" ? "Generiert" : s.train_likeness_scope === "prompt" ? "Prompt" : "Gesamt";
-  $("sentenceLabel").textContent = `${s.risk_label || s.train_likeness_label || ""} · Bezug: ${scopeLabel}`
-    + (risk == null ? "" : ` · Risiko ${fmtPct(risk)}`);
+  $("sentenceLabel").textContent = `${s.train_likeness_label || "Cluster-Nähe"} · Bezug: ${scopeLabel}`
+    + (s.risk_label ? ` · Risiko: ${s.risk_label}` : "");
   const ctx = g.context || {};
   const exactTrain = Boolean(s.exact_train_context || g.sentence?.prompt?.exact_train_context);
   $("sentenceMatch").textContent =
     (ctx.found
       ? `${exactTrain ? "Exakt im Training gefunden" : "Datensatz-Kontext gefunden"} (Absatz ${Number(ctx.paragraph_index) + 1}, ${ctx.used_prefix_tokens ?? "?"} Prefix-Tokens). `
       : (ctx.disabled ? "Trainingskontext aus. " : "Kein Trainingskontext gefunden. "))
-    + "Exakte Punkt-Voronoi (jeder Trainingspunkt ist ein Kern) + grobe k-Means-Regionen; Distanz im vollen Residual-/FFN-Raum.";
+    + "Jeder Token wird am Perzentil seiner Voronoi-Region gemessen; keine binäre 0/100-Coverage.";
+
+  const promptText = s.prompt_text ?? g.prompt_text ?? g.prompt ?? "";
+  const genText = s.generated_text ?? g.generated_text ?? "";
+  if ($("sentenceText")) {
+    $("sentenceText").innerHTML =
+      `<div class="small muted">Prompt</div><div class="mono">${escapeHtml(promptText || "–")}</div>` +
+      `<div class="small muted" style="margin-top:8px">Fortsetzung</div><div class="mono">${escapeHtml(genText || "–")}</div>`;
+  }
+
   const totalTrain = (S.voronoiLayers || []).reduce((a, l) => a + Number(l.n_train || 0), 0);
   const layerHit = g.voronoi?.layers ? Object.values(g.voronoi.layers) : [];
   const totalHit = layerHit.reduce((a, l) => a + Number(l.n_hit || 0), 0);
@@ -3943,6 +4397,7 @@ function renderSentenceLikeness(g) {
     + `${totalHit}/${totalRegions} Regionen getroffen · ${totalTrain.toLocaleString("de-DE")} exakte Trainingspunkte über alle Layer`
     + (ml?.perplexity != null ? ` · Modell-PPL (sekundär) ${fmtNum(ml.perplexity, 2)}` : "");
   $("sentenceExcerpt").style.display = "none";
+
   const rows = [
     ["Prompt", s.prompt],
     ["Generiert", s.generated],
@@ -3969,11 +4424,42 @@ function renderSentenceLikeness(g) {
   }).join("");
   $("sentenceTable").innerHTML = `
     <thead><tr>
-      <th>Segment</th><th>Trainingsnähe</th><th>Coverage exakt</th><th>Coverage coarse</th>
+      <th>Segment</th><th>Cluster-Nähe</th><th>Coverage exakt</th><th>Coverage coarse</th>
       <th>Gap-Ratio</th><th>Modell-Perzentil</th><th>Coverage-Risiko</th><th>Halluzinationsrisiko</th>
       <th>Regionen besucht</th><th>Tokens</th>
     </tr></thead>
     <tbody>${rows}</tbody>`;
+
+  if ($("sentenceBreakdown")) {
+    const sentences = s.sentences || [];
+    if (!sentences.length) {
+      $("sentenceBreakdown").innerHTML = `<tbody><tr><td class="hint">Keine Sätze erkannt.</td></tr></tbody>`;
+    } else {
+      const srows = sentences.map((row) => {
+        const vals = Object.values(row.layers || {})
+          .map((l) => l.cluster_likeness)
+          .filter((v) => v != null);
+        const best = vals.length ? Math.max(...vals) : null;
+        const worst = vals.length ? Math.min(...vals) : null;
+        const regionCount = new Set(
+          Object.values(row.layers || {}).flatMap((l) => l.clusters || [])
+        ).size;
+        const kind = row.kind === "generated" ? "generiert" : row.kind === "prompt" ? "prompt" : "gemischt";
+        return `<tr title="${escapeHtml(row.text || "")}">
+          <td>${escapeHtml(String(row.text || "").slice(0, 140))}${String(row.text || "").length > 140 ? "…" : ""}</td>
+          <td>${kind}</td>
+          <td class="num" style="color:${row.cluster_likeness == null ? "var(--muted)" : likenessColor(row.cluster_likeness)}">${row.cluster_likeness == null ? "–" : fmtPct(row.cluster_likeness)}</td>
+          <td class="num">${row.n_tokens}</td>
+          <td class="num">${regionCount}</td>
+          <td class="num">${best == null ? "–" : fmtPct(best)}</td>
+          <td class="num">${worst == null ? "–" : fmtPct(worst)}</td>
+        </tr>`;
+      }).join("");
+      $("sentenceBreakdown").innerHTML = `
+        <thead><tr><th>Satz</th><th>Typ</th><th>Cluster-Nähe</th><th>Tokens</th><th>Regionen</th><th>bester Layer</th><th>schwächster Layer</th></tr></thead>
+        <tbody>${srows}</tbody>`;
+    }
+  }
 }
 
 async function renderGenerationCharts() {

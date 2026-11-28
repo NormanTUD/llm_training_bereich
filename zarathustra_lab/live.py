@@ -160,20 +160,22 @@ def build_live_feature_space(
     )
     voronoi_index = {"specs": []}
     if main_config.voronoi.enabled and main_config.voronoi.build_live:
-        specs = [s for s in specs if s.get("space") == "residual"]
-        specs.sort(key=lambda s: int(s.get("layer", 0)))
+        order = {space: i for i, space in enumerate(main_config.voronoi.spaces)}
+        specs = [s for s in specs if s.get("space") in main_config.voronoi.spaces]
+        specs.sort(key=lambda s: (order.get(s.get("space"), 99), int(s.get("layer", 0))))
         for i, spec in enumerate(specs):
             if stop_event is not None and stop_event.is_set():
                 raise StopRequested("Live-Voronoi gestoppt.")
+            space = str(spec["space"])
             if state is not None:
                 state.update(
                     stage="voronoi",
                     stage_progress=i / max(1, len(specs)),
-                    message=f"Live-Voronoi: residual L{int(spec['layer'])}",
+                    message=f"Live-Voronoi: {space} L{int(spec['layer'])}",
                 )
             build_voronoi_layer(
                 live_cfg,
-                "residual",
+                space,
                 int(spec["layer"]),
                 live_token_data,
                 state=state,

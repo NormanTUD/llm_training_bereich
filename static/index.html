@@ -420,7 +420,10 @@
   <section id="tab-voronoi" class="tab-panel">
     <div class="card controls-card">
       <div class="controls">
-        <label>Residual-Layer
+        <label>Space
+          <select id="voroSpaceSelect"></select>
+        </label>
+        <label>Layer
           <select id="voroLayerSelect"></select>
         </label>
         <label>k Regionen
@@ -517,6 +520,7 @@
           <label>Temperatur <input id="genTemp" type="number" min="0" max="2" step="0.05" value="0.9"></label>
           <label>Top-k <input id="genTopK" type="number" min="1" max="200" value="40"></label>
           <label>Seed <input id="genSeed" type="number" value="42"></label>
+          <label class="check"><input type="checkbox" id="genUseContext" checked> Trainingskontext automatisch</label>
         </div>
         <div class="row gap">
           <button id="btnGenerate" class="btn primary">Vervollständigen (Wort für Wort)</button>
@@ -562,7 +566,8 @@
       </div>
       <div id="sentenceExcerpt" class="text-preview" style="margin-top:10px; display:none"></div>
       <div class="formula-inline">
-        <div class="math" data-tex="\text{train\_likeness}=0.5\,\text{feature\_likeness}+0.5\,p_{\text{likelihood}}"></div>
+        <div class="math" data-tex="\text{coverage\_risk}=0.6(1-\text{coverage\_exact})+0.4\min(1,\text{gap\_ratio})"></div>
+        <div class="math" data-tex="\text{hallucination\_risk}=0.5\,\text{coverage\_risk}+0.5(1-p_{\text{likelihood}})"></div>
       </div>
     </div>
 

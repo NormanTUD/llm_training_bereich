@@ -184,16 +184,17 @@ def build_voronoi_layer(
 
 
 class VoronoiLayer:
-    def __init__(self, analyzer: "VoronoiAnalyzer", layer: int) -> None:
+    def __init__(self, analyzer: "VoronoiAnalyzer", space: str, layer: int) -> None:
         self.analyzer = analyzer
+        self.space = str(space)
         self.layer = int(layer)
         run_dir = analyzer.run_dir / "voronoi"
-        path = run_dir / f"residual_L{self.layer}.npz"
+        path = run_dir / f"{self.space}_L{self.layer}.npz"
         if not path.exists():
             raise FileNotFoundError(f"Voronoi-Daten fehlen: {path}")
         data = np.load(path, allow_pickle=False)
         self.arrays = {k: data[k] for k in data.files}
-        self.meta = read_json(run_dir / f"residual_L{self.layer}.json", default={})
+        self.meta = read_json(run_dir / f"{self.space}_L{self.layer}.json", default={})
         self._X_train: Optional[np.ndarray] = None
         self._seed_cache: Dict[int, Dict[str, float]] = {}
         self._coarse_cache: Dict[int, Dict[str, Any]] = {}
@@ -212,7 +213,7 @@ class VoronoiLayer:
 
     def X_train(self) -> np.ndarray:
         if self._X_train is None:
-            X = load_activation(self.analyzer.config, "residual", self.layer, mmap_mode="r")
+            X = load_activation(self.analyzer.config, self.space, self.layer, mmap_mode="r")
             self._X_train = np.asarray(X[self.train_idx], dtype=np.float32)
         return self._X_train
 
@@ -276,10 +277,20 @@ class VoronoiLayer:
                 if calib.size
                 else None
             )
+            ratio = (
+                float(dmin / density["seed_knn_distance"])
+                if density.get("seed_knn_distance")
+                else None
+            )
             out.append(
                 {
                     "d_nn": float(dmin),
                     "nn_percentile": p_nn,
+                    "coverage_ratio": ratio,
+                    "covered_exact": bool(
+                        ratio is not None
+                        and ratio <= self.analyzer.config.voronoi.coverage_knn_factor
+                    ),
                     "seed_train_pos": train_pos,
                     "seed_token_index": seed_full_idx,
                     "seed_token_id": seed_token_id,
@@ -307,14 +318,23 @@ class VoronoiLayer:
         out: List[Dict[str, Any]] = []
         for i in range(len(q)):
             cid = int(idx[i])
+            radius = float(coarse["cell_radius_q95"][cid])
+            radius_ratio = float(dist[i] / radius) if radius > 0 else None
+            p_cell = _p_cell(cid, float(dist[i]), counts, offsets, sorted_d)
+            covered = bool(
+                (radius_ratio is None or radius_ratio <= self.analyzer.config.voronoi.coverage_radius_factor)
+                and p_cell <= self.analyzer.config.voronoi.coverage_pcell_threshold
+            )
             out.append(
                 {
                     "cluster_id": cid,
                     "distance": float(dist[i]),
+                    "radius_ratio": radius_ratio,
+                    "covered_coarse": covered,
                     "cell_count": int(counts[cid]),
                     "cell_fraction": float(counts[cid] / total) if total else 0.0,
-                    "p_cell": _p_cell(cid, float(dist[i]), counts, offsets, sorted_d),
-                    "cell_radius_q95": float(coarse["cell_radius_q95"][cid]),
+                    "p_cell": p_cell,
+                    "cell_radius_q95": radius,
                     "cell_mean_distance": float(coarse["cell_mean"][cid]),
                     "k": int(coarse["k"]),
                 }
@@ -337,28 +357,29 @@ class VoronoiAnalyzer:
         self.token_data = token_data
         self.tokenizer = tokenizer
         self.index = read_json(self.run_dir / "voronoi" / "index.json", default={"specs": []})
-        self._layers: Dict[int, VoronoiLayer] = {}
+        self._layers: Dict[Tuple[str, int], VoronoiLayer] = {}
 
     def layers(self) -> List[Dict[str, Any]]:
         return list(self.index.get("specs", []))
 
-    def layer(self, layer: int) -> VoronoiLayer:
-        layer = int(layer)
-        if layer not in self._layers:
-            self._layers[layer] = VoronoiLayer(self, layer)
-        return self._layers[layer]
+    def layer(self, space: str, layer: int) -> VoronoiLayer:
+        key = (str(space), int(layer))
+        if key not in self._layers:
+            self._layers[key] = VoronoiLayer(self, key[0], key[1])
+        return self._layers[key]
 
     def layer_payload(
         self,
+        space: str,
         layer: int,
         k: Optional[int] = None,
         sample: int = 6000,
         pca_dims: int = 3,
     ) -> Dict[str, Any]:
-        vl = self.layer(layer)
+        vl = self.layer(space, layer)
         coarse = vl.coarse(k)
-        stats = load_stats(self.config, "residual", layer)
-        coords = load_pca_coords(self.config, "residual", layer, mmap_mode="r")
+        stats = load_stats(self.config, space, layer)
+        coords = load_pca_coords(self.config, space, layer, mmap_mode="r")
         tokens = self.token_data["tokens"]
         rng = np.random.default_rng(99 + layer)
         n = len(vl.train_idx)
@@ -402,6 +423,7 @@ class VoronoiAnalyzer:
         cells.sort(key=lambda c: c["count"], reverse=True)
         calib = vl.arrays["exact_calibration_sorted"]
         return {
+            "space": str(space),
             "layer": int(layer),
             "dim": int(vl.d),
             "n_train": int(vl.n_train),

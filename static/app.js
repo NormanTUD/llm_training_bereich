@@ -46,6 +46,7 @@ const S = {
   lastTab: "pipeline",
   voronoiLayers: [],
   voronoiLayerData: null,
+  voronoiSpace: "residual",
   voronoiSelectedLayer: null,
   voronoiK: 64,
   voronoiSample: 6000,
@@ -304,6 +305,15 @@ function initControls() {
       S.rawTimer = setTimeout(loadRawPoints, 250);
     });
   });
+  $("voroSpaceSelect").addEventListener("change", () => {
+    S.voronoiSpace = $("voroSpaceSelect").value || "residual";
+    const layers = S.voronoiLayers
+      .filter((x) => (x.space || "residual") === S.voronoiSpace)
+      .map((x) => Number(x.layer));
+    S.voronoiSelectedLayer = layers.includes(1) ? 1 : layers[0] ?? null;
+    populateVoroSpacesAndLayers();
+    loadVoronoiLayer();
+  });
   $("voroLayerSelect").addEventListener("change", () => {
     S.voronoiSelectedLayer = Number($("voroLayerSelect").value);
     loadVoronoiLayer();
@@ -390,6 +400,9 @@ const HP_SCHEMA = [
       { path: "data.min_paragraph_chars", label: "Min. Paragraph-Zeichen", type: "int", min: 1 },
       { path: "data.spotlight_text", label: "Spotlight-Satz", type: "text", help: "wird beim Training wiederholt" },
       { path: "data.spotlight_repeats", label: "Spotlight-Wiederholungen", type: "int", min: 0 },
+      { path: "data.use_training_context", label: "Trainingskontext automatisch", type: "bool", help: "Kontext für exakte Trainingsphrasen aus dem Buch" },
+      { path: "data.min_context_chars", label: "Min. Kontextzeichen", type: "int", min: 1 },
+      { path: "data.min_context_tokens", label: "Min. Kontext-Tokens", type: "int", min: 1 },
       { path: "data.seed", label: "Data-Seed", type: "int", min: 0 },
     ],
   },
@@ -616,6 +629,30 @@ function renderHPForm() {
       grid.appendChild(wrap);
     });
     sec.appendChild(grid);
+    if (section.section === "Voronoi (Residual)") {
+      const checks = document.createElement("div");
+      checks.className = "hp-checks";
+      ["residual", "attention", "mlp", "logits"].forEach((space) => {
+        const lab = document.createElement("label");
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = (cfg.voronoi.spaces || []).includes(space);
+        cb.addEventListener("change", () => {
+          const set = new Set(cfg.voronoi.spaces || []);
+          if (cb.checked) set.add(space);
+          else set.delete(space);
+          cfg.voronoi.spaces = Array.from(set);
+          S.configDirty = true;
+          updateJSONEditorFromDraft();
+          S.hpErrors = validateDraft();
+          showHPErrors(S.hpErrors);
+        });
+        lab.appendChild(cb);
+        lab.appendChild(document.createTextNode(" " + space));
+        checks.appendChild(lab);
+      });
+      sec.appendChild(checks);
+    }
     if (section.section === "Aktivierungen") {
       const checks = document.createElement("div");
       checks.className = "hp-checks";
@@ -677,6 +714,7 @@ function validateDraft() {
   const wsum = Object.values(w).reduce((a, b) => a + Number(b || 0), 0);
   req(wsum > 0, "metrics.weights.coverage", "Mindestens ein Metrik-Gewicht muss > 0 sein.");
   Object.entries(w).forEach(([k, v]) => req(Number(v) >= 0, "metrics.weights." + k, "Gewichte müssen >= 0 sein."));
+  req(Array.isArray(cfg.voronoi.spaces) && cfg.voronoi.spaces.length > 0, "voronoi.spaces", "Mindestens einen Voronoi-Space auswählen.");
   req(num("voronoi.k_per_layer") >= 2, "voronoi.k_per_layer", "k Regionen muss >= 2 sein.");
   req(num("voronoi.kmeans_sample") >= num("voronoi.k_per_layer"), "voronoi.kmeans_sample", "k-Means-Stichprobe muss >= k sein.");
   req(num("live.sample_tokens") >= 64, "live.sample_tokens", "Live-Stichprobe muss >= 64 sein.");
@@ -1540,20 +1578,16 @@ async function loadVoronoiLayers() {
       return;
     }
     if ($("voroWarning")) $("voroWarning").classList.add("hidden");
-    const layers = S.voronoiLayers.map((x) => Number(x.layer));
-    if (!layers.includes(Number(S.voronoiSelectedLayer))) {
-      S.voronoiSelectedLayer = layers.includes(1) ? 1 : layers[0];
+    const spaces = [...new Set(S.voronoiLayers.map((x) => x.space || "residual"))];
+    if (!spaces.includes(S.voronoiSpace)) {
+      S.voronoiSpace = spaces.includes("residual") ? "residual" : spaces[0];
     }
-    const sel = $("voroLayerSelect");
-    sel.innerHTML = S.voronoiLayers
-      .map((x) => `<option value="${x.layer}">Residual L${x.layer} · k=${x.k}</option>`)
-      .join("");
-    sel.value = String(S.voronoiSelectedLayer);
+    populateVoroSpacesAndLayers();
     if ($("voroKInput") && !document.activeElement?.matches?.("#voroKInput")) {
       $("voroKInput").value = String(S.voronoiK);
     }
     if ($("voroSourceBadge")) {
-      $("voroSourceBadge").textContent = `${res.source === "live" ? "Live" : "Volle Daten"} · ${S.voronoiLayers.length} Layer`;
+      $("voroSourceBadge").textContent = `${res.source === "live" ? "Live" : "Volle Daten"} · ${S.voronoiLayers.length} Layer · ${spaces.length} Spaces`;
       $("voroSourceBadge").className = "badge " + (res.source === "live" ? "warn" : "ok");
     }
     await loadVoronoiLayer();
@@ -1574,11 +1608,37 @@ async function loadVoronoiLayers() {
   }
 }
 
+function populateVoroSpacesAndLayers() {
+  const spaceSel = $("voroSpaceSelect");
+  if (!spaceSel) return;
+  const spaces = [...new Set(S.voronoiLayers.map((x) => x.space || "residual"))];
+  spaceSel.innerHTML = spaces
+    .map((space) => `<option value="${space}">${space === "residual" ? "Residualstrom" : space === "mlp" ? "FFN / MLP" : space}</option>`)
+    .join("");
+  spaceSel.value = S.voronoiSpace;
+  const layers = S.voronoiLayers
+    .filter((x) => (x.space || "residual") === S.voronoiSpace)
+    .map((x) => Number(x.layer))
+    .sort((a, b) => a - b);
+  if (!layers.includes(Number(S.voronoiSelectedLayer))) {
+    S.voronoiSelectedLayer = layers.includes(1) ? 1 : layers[0] ?? null;
+  }
+  const sel = $("voroLayerSelect");
+  sel.innerHTML = S.voronoiLayers
+    .filter((x) => (x.space || "residual") === S.voronoiSpace)
+    .sort((a, b) => Number(a.layer) - Number(b.layer))
+    .map((x) => `<option value="${x.layer}">${S.voronoiSpace === "mlp" ? "FFN" : S.voronoiSpace} L${x.layer} · k=${x.k}</option>`)
+    .join("");
+  if (S.voronoiSelectedLayer != null) sel.value = String(S.voronoiSelectedLayer);
+}
+
 async function loadVoronoiLayer() {
   if (!S.voronoiLayers.length) return;
   const layer = Number($("voroLayerSelect").value || S.voronoiSelectedLayer);
+  const space = $("voroSpaceSelect")?.value || S.voronoiSpace || "residual";
   const k = Number($("voroKInput").value) || S.voronoiK || 64;
   const sample = Number($("voroSampleSelect").value) || S.voronoiSample || 6000;
+  S.voronoiSpace = space;
   S.voronoiSelectedLayer = layer;
   S.voronoiK = k;
   S.voronoiSample = sample;
@@ -1586,7 +1646,7 @@ async function loadVoronoiLayer() {
   S.voronoiLoading = true;
   if ($("voroLoading")) $("voroLoading").textContent = "aktualisiere Regionen ...";
   try {
-    const data = await api(`/api/voronoi/layer?layer=${layer}&k=${k}&sample=${sample}&pca_dims=2`);
+    const data = await api(`/api/voronoi/layer?space=${encodeURIComponent(space)}&layer=${layer}&k=${k}&sample=${sample}&pca_dims=2`);
     if (req !== S.voronoiReq) return;
     S.voronoiLayerData = data;
     renderVoronoi();
@@ -1629,7 +1689,8 @@ function renderVoronoiCharts() {
 function voronoiTrajectory() {
   if (!S.generation || !S.voronoiLayerData) return [];
   const layer = S.voronoiLayerData.layer;
-  const key = `residual:L${layer}`;
+  const space = S.voronoiLayerData.space || "residual";
+  const key = `${space}:L${layer}`;
   const out = [];
   S.generation.tokens.forEach((token, i) => {
     const item = token.voronoi?.[key];
@@ -1700,7 +1761,8 @@ function renderVoronoiScatter() {
     onMetricClick: (item) => inspectVoroPoint(item),
     onTrajectoryClick: (item) => selectGenToken(item.tokenIndex, item.specKey),
   });
-  $("voroTitle").textContent = `Voronoi · Residual L${data.layer} · k=${data.k}`;
+  const spaceLabel = (data.space || "residual") === "mlp" ? "FFN / MLP" : (data.space || "residual") === "residual" ? "Residualstrom" : data.space;
+  $("voroTitle").textContent = `Voronoi · ${spaceLabel} L${data.layer} · k=${data.k}`;
   $("voroHint").textContent = `${sourcesLabel(data)} · ${Number(data.n_train).toLocaleString("de-DE")} exakte Trainingspunkte · ${data.cells?.length ?? 0} Regionen`;
 }
 
@@ -1740,7 +1802,7 @@ function inspectVoroPoint(item) {
 function renderVoronoiClusterTable() {
   const data = S.voronoiLayerData;
   if (!data || !$("voroClusterTable")) return;
-  const key = `residual:L${data.layer}`;
+  const key = `${data.space || "residual"}:L${data.layer}`;
   const genLayer = S.generation?.voronoi?.layers?.[key];
   const hitMap = new Map((genLayer?.hit_clusters || []).map((c) => [c.cluster_id, c]));
   const rows = (data.cells || []).map((c) => {
@@ -1761,10 +1823,12 @@ function renderVoronoiClusterTable() {
 }
 
 function renderVoronoiHitMap() {
-  const layers = [...S.voronoiLayers].sort((a, b) => Number(a.layer) - Number(b.layer));
+  const layers = S.voronoiLayers
+    .filter((x) => (x.space || "residual") === S.voronoiSpace)
+    .sort((a, b) => Number(a.layer) - Number(b.layer));
   if (!layers.length) return;
   const cols = Math.max(...layers.map((l) => Number(l.k) || 0));
-  const rowLabels = layers.map((l) => `L${l.layer}`);
+  const rowLabels = layers.map((l) => `${(l.space || "residual") === "mlp" ? "FFN" : "L"}${l.layer}`);
   const trainCounts = layers.map((l) => {
     const arr = new Array(cols).fill(0);
     (l.cells || []).forEach((c) => { if (c.cluster_id < cols) arr[c.cluster_id] = c.count; });
@@ -1772,7 +1836,7 @@ function renderVoronoiHitMap() {
   });
   const hitCounts = layers.map((l) => {
     const arr = new Array(cols).fill(0);
-    const gen = S.generation?.voronoi?.layers?.[`residual:L${l.layer}`];
+    const gen = S.generation?.voronoi?.layers?.[`${l.space || "residual"}:L${l.layer}`];
     (gen?.hit_clusters || []).forEach((c) => { if (c.cluster_id < cols) arr[c.cluster_id] = c.hit_count; });
     return arr;
   });
@@ -1867,10 +1931,16 @@ function drawVoroHitMatrix(canvas, layers, rowLabels, cols, trainCounts, hitCoun
 
 function renderVoronoiLayerTable() {
   if (!$("voroLayerTable")) return;
-  const layers = [...S.voronoiLayers].sort((a, b) => Number(a.layer) - Number(b.layer));
+  const layers = S.voronoiLayers.sort((a, b) => {
+    const sa = a.space || "residual", sb = b.space || "residual";
+    if (sa !== sb) return sa.localeCompare(sb);
+    return Number(a.layer) - Number(b.layer);
+  });
   const rows = layers.map((l) => {
-    const gen = S.generation?.voronoi?.layers?.[`residual:L${l.layer}`];
+    const space = l.space || "residual";
+    const gen = S.generation?.voronoi?.layers?.[`${space}:L${l.layer}`];
     return `<tr>
+      <td>${space === "residual" ? "Residual" : space === "mlp" ? "FFN" : space}</td>
       <td class="num">L${l.layer}</td>
       <td class="num">${l.k}</td>
       <td class="num">${Number(l.n_train).toLocaleString("de-DE")}</td>
@@ -1878,13 +1948,16 @@ function renderVoronoiLayerTable() {
       <td class="num">${gen ? gen.n_hit : "–"}</td>
       <td class="num">${gen ? gen.n_unhit : "–"}</td>
       <td class="num">${gen ? fmtPct(gen.hit_fraction) : "–"}</td>
+      <td class="num">${gen ? fmtPct(gen.coverage_exact) : "–"}</td>
+      <td class="num">${gen ? fmtPct(gen.coverage_coarse) : "–"}</td>
+      <td class="num">${gen ? fmtNum(gen.gap_ratio_mean, 3) : "–"}</td>
       <td class="num">${gen ? fmtPct(gen.nn_percentile_mean) : "–"}</td>
       <td class="num">${gen ? fmtNum(gen.coarse_p_cell_mean, 3) : "–"}</td>
       <td class="num">${gen ? fmtPct(gen.cell_fraction_mean) : "–"}</td>
     </tr>`;
   }).join("");
   $("voroLayerTable").innerHTML = `
-    <thead><tr><th>Layer</th><th>k</th><th>Train</th><th>Belegt</th><th>Gen hits</th><th>Unhit</th><th>Hit-Rate</th><th>NN-Perzentil</th><th>Coarse p_cell</th><th>Zellanteil</th></tr></thead>
+    <thead><tr><th>Space</th><th>Layer</th><th>k</th><th>Train</th><th>Belegt</th><th>Gen hits</th><th>Unhit</th><th>Hit-Rate</th><th>Coverage exakt</th><th>Coverage coarse</th><th>Gap-Ratio</th><th>NN-Perzentil</th><th>Coarse p_cell</th><th>Zellanteil</th></tr></thead>
     <tbody>${rows}</tbody>`;
 }
 
@@ -1892,7 +1965,7 @@ function renderVoronoiSeedTable() {
   if (!$("voroSeedTable")) return;
   const data = S.voronoiLayerData;
   if (!data) return;
-  const key = `residual:L${data.layer}`;
+  const key = `${data.space || "residual"}:L${data.layer}`;
   const gen = S.generation?.voronoi?.layers?.[key];
   const seeds = gen?.seed_hits || [];
   if (!seeds.length) {
@@ -1940,13 +2013,21 @@ function renderGenVoronoi() {
     $("genVoroHint").textContent = "";
     return;
   }
-  const keys = Object.keys(g.voronoi.layers).sort((a, b) => Number(a.split("L")[1]) - Number(b.split("L")[1]));
-  const layers = keys.map((key) => ({ key, layer: Number(key.split("L")[1]), ...g.voronoi.layers[key] }));
+  const keys = Object.keys(g.voronoi.layers).sort((a, b) => {
+    const [sa, la] = a.split(":L");
+    const [sb, lb] = b.split(":L");
+    if (sa !== sb) return sa.localeCompare(sb);
+    return Number(la) - Number(lb);
+  });
+  const layers = keys.map((key) => {
+    const [space, layer] = key.split(":L");
+    return { key, space, layer: Number(layer), ...g.voronoi.layers[key] };
+  });
   const cols = Math.max(...layers.map((l) => Number(l.k) || 0));
-  const rowLabels = layers.map((l) => `L${l.layer}`);
+  const rowLabels = layers.map((l) => `${l.space === "mlp" ? "FFN" : l.space === "residual" ? "L" : l.space}${l.layer}`);
   const trainCounts = layers.map((l) => {
     const arr = new Array(cols).fill(0);
-    const meta = S.voronoiLayers.find((x) => Number(x.layer) === l.layer);
+    const meta = S.voronoiLayers.find((x) => (x.space || "residual") === l.space && Number(x.layer) === l.layer);
     (meta?.cells || []).forEach((c) => { if (c.cluster_id < cols) arr[c.cluster_id] = c.count; });
     return arr;
   });
@@ -1960,13 +2041,17 @@ function renderGenVoronoi() {
   const totalRegions = layers.reduce((a, l) => a + l.k, 0);
   $("genVoroHint").textContent = `${totalHit}/${totalRegions} Regionen getroffen · Quelle ${g.voronoi.source === "live" ? "Live" : "Volle Daten"}`;
   $("genVoroLayerTable").innerHTML = `
-    <thead><tr><th>Layer</th><th>k</th><th>Getroffen</th><th>Unbesucht</th><th>Hit-Rate</th><th>NN-Perzentil</th><th>Coarse p_cell</th><th>Zellanteil</th><th>Seeds</th></tr></thead>
+    <thead><tr><th>Space</th><th>Layer</th><th>k</th><th>Getroffen</th><th>Unbesucht</th><th>Hit-Rate</th><th>Coverage exakt</th><th>Coverage coarse</th><th>Gap</th><th>NN-Perzentil</th><th>Coarse p_cell</th><th>Zellanteil</th><th>Seeds</th></tr></thead>
     <tbody>${layers.map((l) => `<tr>
+      <td>${l.space === "residual" ? "Residual" : l.space === "mlp" ? "FFN" : l.space}</td>
       <td class="num">L${l.layer}</td>
       <td class="num">${l.k}</td>
       <td class="num">${l.n_hit}</td>
       <td class="num">${l.n_unhit}</td>
       <td class="num">${fmtPct(l.hit_fraction)}</td>
+      <td class="num">${fmtPct(l.coverage_exact)}</td>
+      <td class="num">${fmtPct(l.coverage_coarse)}</td>
+      <td class="num">${fmtNum(l.gap_ratio_mean, 3)}</td>
       <td class="num">${fmtPct(l.nn_percentile_mean)}</td>
       <td class="num">${fmtNum(l.coarse_p_cell_mean, 3)}</td>
       <td class="num">${fmtPct(l.cell_fraction_mean)}</td>
@@ -3241,6 +3326,7 @@ async function runGeneration(evaluateOnly) {
       top_k: Number($("genTopK").value) || 40,
       seed: Number($("genSeed").value) || 42,
       evaluate_only: evaluateOnly,
+      use_training_context: $("genUseContext") ? $("genUseContext").checked : true,
     };
     const res = await api("/api/generate", { method: "POST", body: JSON.stringify(body) });
     S.generation = res;
@@ -3309,6 +3395,9 @@ function renderGeneration() {
       : "noch nicht verfügbar"],
     ["Prompt", g.prompt_text],
     ["Generiert", g.generated_text],
+    ["Trainingskontext", g.context?.found
+      ? `gefunden · Absatz ${Number(g.context.paragraph_index) + 1} · ${g.context.used_prompt_tokens ?? "?"} Prompt-Tokens`
+      : (g.context?.disabled ? "aus" : "nicht gefunden · Prompt-Kontext")],
   ].map(([k, v]) => `<div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(String(v ?? "–"))}</div>`).join("");
   if (!g.scoring_available) {
     const note = document.createElement("p");
@@ -3366,6 +3455,7 @@ function renderSentenceLikeness(g) {
     $("sentenceExcerpt").style.display = "none";
     return;
   }
+  const risk = s.hallucination_risk;
   const score = s.train_likeness;
   if (score == null) {
     $("sentenceScore").textContent = "–";
@@ -3376,8 +3466,14 @@ function renderSentenceLikeness(g) {
     $("sentenceScore").style.color = scoreColor(score);
     $("sentenceProgress").style.width = `${100 * score}%`;
   }
-  $("sentenceLabel").textContent = `${s.train_likeness_label || ""} · Bezug: ${s.train_likeness_scope === "prompt" ? "Prompt" : "Gesamt"}`;
-  $("sentenceMatch").textContent = "Exakte Punkt-Voronoi (jeder Trainingspunkt ist ein Kern) + grobe k-Means-Regionen. Distanz und Regionen werden im vollen Residualraum berechnet.";
+  $("sentenceLabel").textContent = `${s.risk_label || s.train_likeness_label || ""} · Bezug: ${s.train_likeness_scope === "prompt" ? "Prompt" : "Gesamt"}`
+    + (risk == null ? "" : ` · Risiko ${fmtPct(risk)}`);
+  const ctx = g.context || {};
+  $("sentenceMatch").textContent =
+    (ctx.found
+      ? `Trainingskontext genutzt (Absatz ${Number(ctx.paragraph_index) + 1}, ${ctx.used_prefix_tokens ?? "?"} Prefix-Tokens). `
+      : (ctx.disabled ? "Trainingskontext aus. " : "Kein Trainingskontext gefunden. "))
+    + "Exakte Punkt-Voronoi (jeder Trainingspunkt ist ein Kern) + grobe k-Means-Regionen; Distanz im vollen Residual-/FFN-Raum.";
   const totalTrain = (S.voronoiLayers || []).reduce((a, l) => a + Number(l.n_train || 0), 0);
   const layerHit = g.voronoi?.layers ? Object.values(g.voronoi.layers) : [];
   const totalHit = layerHit.reduce((a, l) => a + Number(l.n_hit || 0), 0);
@@ -3402,19 +3498,21 @@ function renderSentenceLikeness(g) {
     return `<tr>
       <td>${label}</td>
       <td class="num" style="color:${tl == null ? "var(--muted)" : scoreColor(tl)}">${tl == null ? "–" : fmtPct(tl)}</td>
-      <td class="num">${seg.nn_percentile_mean == null ? "–" : fmtPct(seg.nn_percentile_mean)}</td>
-      <td class="num">${seg.nn_percentile_max == null ? "–" : fmtPct(seg.nn_percentile_max)}</td>
-      <td class="num">${fmtNum(seg.d_nn_mean, 4)}</td>
-      <td class="num">${seg.coarse_p_cell_mean == null ? "–" : fmtNum(seg.coarse_p_cell_mean, 3)}</td>
-      <td class="num">${seg.cell_fraction_mean == null ? "–" : fmtPct(seg.cell_fraction_mean)}</td>
+      <td class="num">${seg.coverage_exact == null ? "–" : fmtPct(seg.coverage_exact)}</td>
+      <td class="num">${seg.coverage_coarse == null ? "–" : fmtPct(seg.coverage_coarse)}</td>
+      <td class="num">${seg.gap_ratio_mean == null ? "–" : fmtNum(seg.gap_ratio_mean, 3)}</td>
+      <td class="num">${seg.model_likelihood_percentile == null ? "–" : fmtPct(seg.model_likelihood_percentile)}</td>
+      <td class="num">${seg.coverage_risk == null ? "–" : fmtPct(seg.coverage_risk)}</td>
+      <td class="num" style="color:${seg.hallucination_risk == null ? "var(--muted)" : scoreColor(1 - seg.hallucination_risk)}">${seg.hallucination_risk == null ? "–" : fmtPct(seg.hallucination_risk)}</td>
       <td class="num">${visited == null ? "–" : fmtPct(visited)}</td>
       <td class="num">${seg.n_tokens}</td>
     </tr>`;
   }).join("");
   $("sentenceTable").innerHTML = `
     <thead><tr>
-      <th>Segment</th><th>Trainingsnähe</th><th>NN-Perzentil</th><th>NN max</th>
-      <th>d_nn mean</th><th>Coarse p_cell</th><th>Zellanteil</th><th>Regionen besucht</th><th>Tokens</th>
+      <th>Segment</th><th>Trainingsnähe</th><th>Coverage exakt</th><th>Coverage coarse</th>
+      <th>Gap-Ratio</th><th>Modell-Perzentil</th><th>Coverage-Risiko</th><th>Halluzinationsrisiko</th>
+      <th>Regionen besucht</th><th>Tokens</th>
     </tr></thead>
     <tbody>${rows}</tbody>`;
 }

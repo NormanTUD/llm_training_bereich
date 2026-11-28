@@ -186,9 +186,11 @@ class AppHandler(BaseHTTPRequestHandler):
             if path == "/api/voronoi/layers":
                 k_raw = self._qstr(q, "k")
                 k = int(k_raw) if k_raw not in {None, ""} else None
-                self._send_json(self.runtime.voronoi_layers(k=k))
+                space = self._qstr(q, "space")
+                self._send_json(self.runtime.voronoi_layers(space=space, k=k))
                 return
             if path == "/api/voronoi/layer":
+                space = self._qstr(q, "space", "residual") or "residual"
                 layer = self._qint(q, "layer", 0)
                 k_raw = self._qstr(q, "k")
                 k = int(k_raw) if k_raw not in {None, ""} else None
@@ -196,7 +198,7 @@ class AppHandler(BaseHTTPRequestHandler):
                 pca_dims = self._qint(q, "pca_dims", 3)
                 self._send_json(
                     self.runtime.voronoi_layer_payload(
-                        layer, k=k, sample=sample, pca_dims=pca_dims
+                        space, layer, k=k, sample=sample, pca_dims=pca_dims
                     )
                 )
                 return
@@ -273,6 +275,7 @@ class AppHandler(BaseHTTPRequestHandler):
                 top_k = int(body.get("top_k", 40))
                 seed = int(body.get("seed", 42))
                 evaluate_only = bool(body.get("evaluate_only", False))
+                use_ctx = body.get("use_training_context")
                 result = self.runtime.generate(
                     prompt,
                     max_tokens=max_tokens,
@@ -280,6 +283,7 @@ class AppHandler(BaseHTTPRequestHandler):
                     top_k=top_k,
                     seed=seed,
                     evaluate_only=evaluate_only,
+                    use_training_context=None if use_ctx is None else bool(use_ctx),
                 )
                 self._send_json(result)
                 return

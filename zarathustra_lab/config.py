@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Type, TypeVar, get_type_hints
 
 
-CONFIG_REVISION = 4
+CONFIG_REVISION = 5
 
 GUTENBERG_URLS = [
     "https://gutenberg.pglaf.org/7/2/0/7205/7205-0.txt",
@@ -34,6 +34,9 @@ class DataConfig:
     max_chars: int = 0  # 0 = use the whole cleaned text
     spotlight_text: str = "Der Mensch ist ein Seil,"
     spotlight_repeats: int = 50
+    use_training_context: bool = True
+    min_context_chars: int = 8
+    min_context_tokens: int = 4
     seed: int = 42
 
 
@@ -118,12 +121,16 @@ class ClusterConfig:
 @dataclass
 class VoronoiConfig:
     enabled: bool = True
+    spaces: List[str] = field(default_factory=lambda: ["residual", "mlp"])
     k_per_layer: int = 64
     k_overrides: Dict[str, int] = field(default_factory=dict)
     kmeans_sample: int = 12000
     kmeans_iterations: int = 20
     exact_calibration_samples: int = 160
     exact_knn_k: int = 10
+    coverage_knn_factor: float = 1.0
+    coverage_pcell_threshold: float = 0.95
+    coverage_radius_factor: float = 1.0
     build_full: bool = True
     build_live: bool = True
     viz_sample: int = 6000
@@ -275,6 +282,10 @@ class Config:
             raise ValueError("data.min_paragraph_chars muss >= 1 sein.")
         if d.spotlight_repeats < 0:
             raise ValueError("data.spotlight_repeats muss >= 0 sein.")
+        if d.min_context_chars < 1:
+            raise ValueError("data.min_context_chars muss >= 1 sein.")
+        if d.min_context_tokens < 1:
+            raise ValueError("data.min_context_tokens muss >= 1 sein.")
 
         if t.vocab_size < 128:
             raise ValueError("tokenizer.vocab_size muss >= 128 sein.")
@@ -367,8 +378,21 @@ class Config:
         if lv.keep_builds < 1:
             raise ValueError("live.keep_builds muss >= 1 sein.")
 
+        allowed_voro = {"residual", "attention", "mlp", "logits"}
+        vo.spaces = list(dict.fromkeys(vo.spaces))
+        if not vo.spaces or any(s not in allowed_voro for s in vo.spaces):
+            raise ValueError(
+                "voronoi.spaces muss eine nicht-leere Teilmenge von "
+                f"{sorted(allowed_voro)} sein."
+            )
         if vo.k_per_layer < 2:
             raise ValueError("voronoi.k_per_layer muss >= 2 sein.")
+        if vo.coverage_knn_factor <= 0:
+            raise ValueError("voronoi.coverage_knn_factor muss > 0 sein.")
+        if vo.coverage_radius_factor <= 0:
+            raise ValueError("voronoi.coverage_radius_factor muss > 0 sein.")
+        if not (0.0 <= vo.coverage_pcell_threshold <= 1.0):
+            raise ValueError("voronoi.coverage_pcell_threshold muss in [0, 1] liegen.")
         if vo.kmeans_sample < vo.k_per_layer:
             raise ValueError("voronoi.kmeans_sample muss >= k_per_layer sein.")
         if vo.kmeans_iterations < 1:
@@ -414,6 +438,7 @@ class Config:
         self.clustering.kmeans_iterations = min(self.clustering.kmeans_iterations, 8)
         self.live.sample_tokens = min(self.live.sample_tokens, 800)
         self.live.keep_builds = min(self.live.keep_builds, 1)
+        self.voronoi.spaces = ["residual", "mlp"]
         self.voronoi.k_per_layer = min(self.voronoi.k_per_layer, 16)
         self.voronoi.kmeans_sample = min(self.voronoi.kmeans_sample, 1500)
         self.voronoi.kmeans_iterations = min(self.voronoi.kmeans_iterations, 8)

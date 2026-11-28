@@ -258,6 +258,7 @@ class Runtime:
         self.live_voronoi_index: Dict[str, Any] = {}
         self.live_voronoi_analyzer: Optional[VoronoiAnalyzer] = None
         self._training_text_norm: Optional[str] = None
+        self._paragraphs: Optional[List[str]] = None
         self._likelihood_cache: Dict[str, Dict[str, Any]] = {}
         self.activation_index: Dict[str, Any] = {}
         self.stats_index: Dict[str, Any] = {}
@@ -362,16 +363,25 @@ class Runtime:
             return {"name": "live", "analyzer": self.live_voronoi_analyzer, "meta": dict(self.live_meta)}
         return None
 
-    def voronoi_layers(self, k: Optional[int] = None) -> Dict[str, Any]:
+    def voronoi_layers(self, space: Optional[str] = None, k: Optional[int] = None) -> Dict[str, Any]:
         src = self._active_voronoi()
         if src is None:
             return {"layers": [], "source": None, "readiness": self.readiness()}
-        layers = sorted(src["analyzer"].layers(), key=lambda s: int(s.get("layer", 0)))
+        space_order = {s: i for i, s in enumerate(self.config.voronoi.spaces)}
+        layers = [
+            s
+            for s in src["analyzer"].layers()
+            if space is None or str(s.get("space")) == space
+        ]
+        layers = sorted(
+            layers,
+            key=lambda s: (space_order.get(str(s.get("space")), 99), int(s.get("layer", 0))),
+        )
         out_layers: List[Dict[str, Any]] = []
         for meta in layers:
             item = dict(meta)
             try:
-                vl = src["analyzer"].layer(int(meta["layer"]))
+                vl = src["analyzer"].layer(str(meta["space"]), int(meta["layer"]))
                 coarse = vl.coarse(k)
                 item["k"] = int(coarse["k"])
                 counts = coarse["cell_counts"]
@@ -393,12 +403,14 @@ class Runtime:
         return {
             "layers": out_layers,
             "source": src["name"],
+            "spaces": sorted({str(s.get("space")) for s in out_layers}),
             "meta": jsonable(src["meta"]),
             "readiness": self.readiness(),
         }
 
     def voronoi_layer_payload(
         self,
+        space: str,
         layer: int,
         k: Optional[int] = None,
         sample: int = 6000,
@@ -408,7 +420,7 @@ class Runtime:
         if src is None:
             raise RuntimeError(self.readiness()["actionable"])
         out = src["analyzer"].layer_payload(
-            layer, k=k, sample=sample, pca_dims=pca_dims
+            space, layer, k=k, sample=sample, pca_dims=pca_dims
         )
         out["source"] = src["name"]
         out["source_meta"] = jsonable(src["meta"])
@@ -1491,10 +1503,13 @@ class Runtime:
             self.voronoi_index = {}
             self.voronoi_analyzer = None
             return
+        order = {space: i for i, space in enumerate(cfg.voronoi.spaces)}
         specs = [
-            s for s in self.activation_index.get("specs", []) if s.get("space") == "residual"
+            s
+            for s in self.activation_index.get("specs", [])
+            if s.get("space") in cfg.voronoi.spaces
         ]
-        specs.sort(key=lambda s: int(s.get("layer", 0)))
+        specs.sort(key=lambda s: (order.get(s.get("space"), 99), int(s.get("layer", 0))))
         if not specs:
             self.voronoi_index = {}
             self.voronoi_analyzer = None
@@ -1502,16 +1517,17 @@ class Runtime:
         for i, spec in enumerate(specs):
             if self.stop_event.is_set():
                 raise StopRequested("Voronoi-Berechnung gestoppt.")
+            space = str(spec["space"])
             layer = int(spec["layer"])
             if state is not None:
                 state.update(
                     stage="voronoi",
                     stage_progress=i / max(1, len(specs)),
-                    message=f"Voronoi: residual L{layer}",
+                    message=f"Voronoi: {space} L{layer}",
                 )
             build_voronoi_layer(
                 cfg,
-                "residual",
+                space,
                 layer,
                 token_data,
                 state=state,
@@ -1581,10 +1597,13 @@ class Runtime:
             "meta": dict(self.live_meta),
         }
         vsrc = self._active_voronoi()
+        vspecs = vsrc["analyzer"].layers() if vsrc else []
         snap["voronoi"] = {
             "source": vsrc["name"] if vsrc else None,
-            "layers": len(vsrc["analyzer"].layers()) if vsrc else 0,
-            "layer_ids": [int(s.get("layer", 0)) for s in vsrc["analyzer"].layers()] if vsrc else [],
+            "layers": len(vspecs),
+            "layer_ids": [int(s.get("layer", 0)) for s in vspecs],
+            "spaces": sorted({str(s.get("space")) for s in vspecs}),
+            "specs": [{"space": str(s.get("space")), "layer": int(s.get("layer", 0))} for s in vspecs],
         }
         snap["model_step"] = self.model_step
         snap["model_source"] = self.model_source
@@ -2118,6 +2137,76 @@ class Runtime:
         self._training_text_norm = re.sub(r"\s+", " ", text).strip()
         return self._training_text_norm
 
+    def _get_paragraphs(self) -> List[str]:
+        if self._paragraphs is not None:
+            return self._paragraphs
+        paragraphs = read_json(self.run_dir / "paragraphs.json", default=[])
+        if not paragraphs:
+            path = Path(self.config.data.text_path)
+            if path.exists():
+                raw = path.read_text(encoding="utf-8")
+            else:
+                raw = "\n\n".join(paragraphs)
+            paragraphs = [p.strip() for p in re.split(r"\n\s*\n", raw) if p.strip()]
+        self._paragraphs = [str(p) for p in paragraphs]
+        return self._paragraphs
+
+    def _training_context(self, prompt: str) -> Dict[str, Any]:
+        """Find a prompt inside the book and use its original paragraph context."""
+        prompt = prompt or ""
+        min_chars = int(self.config.data.min_context_chars)
+        min_tokens = int(self.config.data.min_context_tokens)
+        if len(prompt.strip()) < min_chars:
+            return {"found": False, "reason": "prompt zu kurz"}
+        best: Optional[Dict[str, Any]] = None
+        for pi, paragraph in enumerate(self._get_paragraphs()):
+            hay = paragraph
+            needle = prompt
+            normalized = False
+            found = hay.find(needle)
+            if found < 0:
+                hay = re.sub(r"\s+", " ", paragraph).strip()
+                needle = re.sub(r"\s+", " ", prompt).strip()
+                normalized = True
+                if len(needle) < min_chars:
+                    continue
+                found = hay.find(needle)
+            if found < 0:
+                continue
+            encoding = self.tokenizer.encode(hay, add_special_tokens=False)
+            ids = [int(i) for i in encoding.ids]
+            offsets = list(encoding.offsets)
+            end_char = found + len(needle)
+            token_idxs = [
+                i for i, (start, end) in enumerate(offsets) if end > found and start < end_char
+            ]
+            if not token_idxs:
+                continue
+            start_tok = min(token_idxs)
+            end_tok = max(token_idxs) + 1
+            prompt_ids = ids[start_tok:end_tok]
+            prefix_ids = ids[:start_tok]
+            if len(prompt_ids) < min_tokens:
+                continue
+            excerpt = hay[max(0, found - 80) : min(len(hay), end_char + 120)]
+            candidate = {
+                "found": True,
+                "paragraph_index": pi,
+                "normalized": normalized,
+                "prompt_tokens": len(prompt_ids),
+                "prefix_tokens": len(prefix_ids),
+                "prompt_ids": prompt_ids,
+                "prefix_ids": prefix_ids,
+                "excerpt": excerpt,
+                "score": len(prefix_ids),
+            }
+            if best is None or candidate["score"] > best["score"]:
+                best = candidate
+        if best is None:
+            return {"found": False, "reason": "nicht im Trainingstext gefunden"}
+        best.pop("score", None)
+        return best
+
     def _exact_training_match(self, prompt: str) -> Dict[str, Any]:
         needle = re.sub(r"\s+", " ", prompt or "").strip()
         if len(needle) < 4:
@@ -2281,11 +2370,18 @@ class Runtime:
             cell_frac: List[float] = []
             n_within: List[float] = []
             seed_knn: List[float] = []
+            cov_exact: List[float] = []
+            cov_coarse: List[float] = []
+            gaps: List[float] = []
+            gap_max = 0.0
             per_layer: Dict[str, Any] = {}
+            per_space: Dict[str, Dict[str, List[float]]] = {}
             for token in tokens:
                 for key, item in (token.get("voronoi") or {}).items():
                     exact = item.get("exact") or {}
                     coarse = item.get("coarse") or {}
+                    space = str(item.get("space") or key.split(":")[0])
+                    layer = int(item.get("layer") or 0)
                     if exact.get("nn_percentile") is not None:
                         p_nn.append(float(exact["nn_percentile"]))
                     if coarse.get("p_cell") is not None:
@@ -2298,6 +2394,47 @@ class Runtime:
                         n_within.append(float(exact["n_within_2d"]))
                     if exact.get("seed_knn_distance") is not None:
                         seed_knn.append(float(exact["seed_knn_distance"]))
+                    if exact.get("covered_exact") is not None:
+                        cov_exact.append(1.0 if exact["covered_exact"] else 0.0)
+                    if coarse.get("covered_coarse") is not None:
+                        cov_coarse.append(1.0 if coarse["covered_coarse"] else 0.0)
+                    if exact.get("coverage_ratio") is not None:
+                        gap = max(0.0, float(exact["coverage_ratio"]) - 1.0)
+                        gaps.append(gap)
+                        gap_max = max(gap_max, gap)
+                    slot = per_space.setdefault(
+                        space,
+                        {"coverage_exact": [], "coverage_coarse": [], "gap_ratio": []},
+                    )
+                    if exact.get("covered_exact") is not None:
+                        slot["coverage_exact"].append(1.0 if exact["covered_exact"] else 0.0)
+                    if coarse.get("covered_coarse") is not None:
+                        slot["coverage_coarse"].append(1.0 if coarse["covered_coarse"] else 0.0)
+                    if exact.get("coverage_ratio") is not None:
+                        slot["gap_ratio"].append(max(0.0, float(exact["coverage_ratio"]) - 1.0))
+                    lkey = f"{space}:L{layer}"
+                    lslot = per_layer.setdefault(
+                        lkey,
+                        {
+                            "space": space,
+                            "layer": layer,
+                            "k": int((layers.get(lkey) or {}).get("k", 0)),
+                            "coverage_exact": [],
+                            "coverage_coarse": [],
+                            "gap_ratio": [],
+                            "hit": set(),
+                            "hit_counts": {},
+                        },
+                    )
+                    if exact.get("covered_exact") is not None:
+                        lslot["coverage_exact"].append(1.0 if exact["covered_exact"] else 0.0)
+                    if coarse.get("covered_coarse") is not None:
+                        lslot["coverage_coarse"].append(1.0 if coarse["covered_coarse"] else 0.0)
+                    if exact.get("coverage_ratio") is not None:
+                        lslot["gap_ratio"].append(max(0.0, float(exact["coverage_ratio"]) - 1.0))
+                    cid = int(coarse["cluster_id"])
+                    lslot["hit"].add(cid)
+                    lslot["hit_counts"][cid] = lslot["hit_counts"].get(cid, 0) + 1
             if not tokens:
                 return {"n_tokens": 0, "layers": {}, "train_likeness": None}
             nn_likeness = 1.0 - float(np.mean(p_nn)) if p_nn else None
@@ -2312,29 +2449,60 @@ class Runtime:
                 train_likeness = None
             for key, layer_info in layers.items():
                 k = int(layer_info.get("k", 0))
-                hit = set()
-                hit_counts: Dict[int, int] = {}
-                for token in tokens:
-                    item = (token.get("voronoi") or {}).get(key)
-                    if not item:
-                        continue
-                    cid = int(item["coarse"]["cluster_id"])
-                    hit.add(cid)
-                    hit_counts[cid] = hit_counts.get(cid, 0) + 1
-                per_layer[key] = {
+                lslot = per_layer.get(key) or {
+                    "space": layer_info.get("space"),
                     "layer": layer_info.get("layer"),
+                    "k": k,
+                    "coverage_exact": [],
+                    "coverage_coarse": [],
+                    "gap_ratio": [],
+                    "hit": set(),
+                    "hit_counts": {},
+                }
+                hit = lslot.pop("hit")
+                hit_counts = lslot.pop("hit_counts")
+                per_layer[key] = {
+                    "space": lslot.get("space", layer_info.get("space")),
+                    "layer": lslot.get("layer", layer_info.get("layer")),
                     "k": k,
                     "n_hit": len(hit),
                     "n_unhit": max(0, k - len(hit)),
                     "hit_fraction": float(len(hit) / k) if k else 0.0,
+                    "coverage_exact": float(np.mean(lslot["coverage_exact"])) if lslot["coverage_exact"] else None,
+                    "coverage_coarse": float(np.mean(lslot["coverage_coarse"])) if lslot["coverage_coarse"] else None,
+                    "gap_ratio_mean": float(np.mean(lslot["gap_ratio"])) if lslot["gap_ratio"] else None,
                     "hit_counts": [
                         {"cluster_id": cid, "hit_count": hc}
                         for cid, hc in sorted(hit_counts.items(), key=lambda x: -x[1])
                     ],
                 }
+            coverage_exact = float(np.mean(cov_exact)) if cov_exact else None
+            coverage_coarse = float(np.mean(cov_coarse)) if cov_coarse else None
+            gap_ratio_mean = float(np.mean(gaps)) if gaps else None
+            feature_risk = None
+            if coverage_exact is not None:
+                feature_risk = (
+                    0.6 * (1.0 - coverage_exact)
+                    + 0.4 * min(1.0, gap_ratio_mean or 0.0)
+                )
+            coverage_by_space = {
+                space: {
+                    "n": len(slot["coverage_exact"]),
+                    "coverage_exact": (
+                        float(np.mean(slot["coverage_exact"])) if slot["coverage_exact"] else None
+                    ),
+                    "coverage_coarse": (
+                        float(np.mean(slot["coverage_coarse"])) if slot["coverage_coarse"] else None
+                    ),
+                    "gap_ratio_mean": (
+                        float(np.mean(slot["gap_ratio"])) if slot["gap_ratio"] else None
+                    ),
+                }
+                for space, slot in per_space.items()
+            }
             return {
                 "n_tokens": len(tokens),
-                "n_layer_tokens": len(p_nn),
+                "n_layer_tokens": len(cov_exact),
                 "nn_percentile_mean": float(np.mean(p_nn)) if p_nn else None,
                 "nn_percentile_max": float(np.max(p_nn)) if p_nn else None,
                 "d_nn_mean": float(np.mean(d_nn)) if d_nn else None,
@@ -2344,6 +2512,12 @@ class Runtime:
                 "cell_fraction_mean": float(np.mean(cell_frac)) if cell_frac else None,
                 "n_within_2d_mean": float(np.mean(n_within)) if n_within else None,
                 "seed_knn_distance_mean": float(np.mean(seed_knn)) if seed_knn else None,
+                "coverage_exact": coverage_exact,
+                "coverage_coarse": coverage_coarse,
+                "gap_ratio_mean": gap_ratio_mean,
+                "gap_ratio_max": gap_max if gaps else None,
+                "feature_risk": feature_risk,
+                "coverage_by_space": coverage_by_space,
                 "nn_likeness": nn_likeness,
                 "coarse_likeness": coarse_likeness,
                 "train_likeness": train_likeness,
@@ -2383,18 +2557,23 @@ class Runtime:
         if src is None or not records or not out_tokens:
             return {"source": None, "layers": {}, "summary": {}}
         analyzer = src["analyzer"]
-        specs = sorted(analyzer.layers(), key=lambda s: int(s.get("layer", 0)))
+        order = {s: i for i, s in enumerate(self.config.voronoi.spaces)}
+        specs = sorted(
+            analyzer.layers(),
+            key=lambda s: (order.get(str(s.get("space")), 99), int(s.get("layer", 0))),
+        )
         layers_out: Dict[str, Any] = {}
         for spec in specs:
+            space = str(spec["space"])
             layer = int(spec["layer"])
-            key = ("residual", layer)
+            key = (space, layer)
             if any(key not in rec.get("vectors", {}) for rec in records):
                 continue
             Q = np.stack([rec["vectors"][key] for rec in records], axis=0).astype(np.float32)
-            stats = load_stats(analyzer.config, "residual", layer)
+            stats = load_stats(analyzer.config, space, layer)
             comps = stats["pca_components"][:, :3]
             pca = ((Q - stats["pca_mean"][None, :]) @ comps).astype(np.float32)
-            vl = analyzer.layer(layer)
+            vl = analyzer.layer(space, layer)
             results = vl.analyze(Q)
             X_train = vl.X_train()
             seed_pca = (
@@ -2404,10 +2583,10 @@ class Runtime:
                 res["pca"] = [float(v) for v in pca[i][:3]]
                 sp = int(res["exact"]["seed_train_pos"])
                 res["exact"]["seed_pca"] = [float(v) for v in seed_pca[sp][:3]]
-                out_tokens[i].setdefault("voronoi", {})[f"residual:L{layer}"] = res
+                out_tokens[i].setdefault("voronoi", {})[f"{space}:L{layer}"] = res
             hit = Counter(int(r["coarse"]["cluster_id"]) for r in results)
             k = int(results[0]["coarse"]["k"]) if results else 0
-            coarse = analyzer.layer(layer).coarse(k)
+            coarse = vl.coarse(k)
             counts = coarse["cell_counts"]
             total = float(counts.sum()) if counts.size else 0.0
             hit_clusters = []
@@ -2456,7 +2635,8 @@ class Runtime:
                 for r in results
                 if r["exact"].get("seed_knn_distance") is not None
             ]
-            layers_out[f"residual:L{layer}"] = {
+            layers_out[f"{space}:L{layer}"] = {
+                "space": space,
                 "layer": layer,
                 "k": k,
                 "n_hit": len(hit),
@@ -2546,6 +2726,101 @@ class Runtime:
             "likelihood_calibration": calib_meta,
             "weights": {"feature": 0.5, "model": 0.5},
         }
+
+    def _merge_risk(
+        self, sentence: Dict[str, Any], voronoi: Dict[str, Any]
+    ) -> None:
+        summary = voronoi.get("summary") or {}
+
+        def risk_label(risk: Optional[float]) -> str:
+            if risk is None:
+                return "keine Daten"
+            if risk < 0.25:
+                return "gut durch Trainingsdaten gedeckt"
+            if risk < 0.5:
+                return "teilweise gedeckt / leicht untypisch"
+            if risk < 0.75:
+                return "hohes Risiko / untypisch"
+            return "halluzinationsverdächtig"
+
+        selected = "prompt" if (sentence.get("prompt") or {}).get("n_tokens", 0) > 0 else "overall"
+        for seg_name in ("prompt", "generated", "overall"):
+            seg = sentence.get(seg_name)
+            if not isinstance(seg, dict):
+                continue
+            vs = summary.get(seg_name) or {}
+            cov = vs.get("coverage_exact")
+            coarse = vs.get("coverage_coarse")
+            gap = vs.get("gap_ratio_mean")
+            model_p = seg.get("model_likelihood_percentile")
+            coverage_risk = None
+            if cov is not None:
+                coverage_risk = 0.6 * (1.0 - float(cov)) + 0.4 * min(
+                    1.0, float(gap or 0.0)
+                )
+            model_risk = None if model_p is None else 1.0 - float(model_p)
+            if coverage_risk is not None and model_risk is not None:
+                risk = 0.5 * coverage_risk + 0.5 * model_risk
+            elif coverage_risk is not None:
+                risk = coverage_risk
+            elif model_risk is not None:
+                risk = model_risk
+            else:
+                risk = None
+            merge = {
+                "coverage_exact": cov,
+                "coverage_coarse": coarse,
+                "gap_ratio_mean": gap,
+                "gap_ratio_max": vs.get("gap_ratio_max"),
+                "coverage_by_space": vs.get("coverage_by_space"),
+                "coverage_by_layer": vs.get("layers"),
+                "coverage_risk": coverage_risk,
+                "model_risk": model_risk,
+                "hallucination_risk": risk,
+                "risk_label": risk_label(risk),
+                "train_likeness": None if risk is None else 1.0 - risk,
+            }
+            seg.update(merge)
+            vs.update(
+                {
+                    "model_likelihood_percentile": model_p,
+                    **merge,
+                }
+            )
+            summary[seg_name] = vs
+        top_risk = (sentence.get(selected) or {}).get("hallucination_risk")
+        label = risk_label(top_risk)
+        coverage = (sentence.get(selected) or {}).get("coverage_exact")
+        sentence["feature_coverage_exact"] = coverage
+        sentence["hallucination_risk"] = top_risk
+        sentence["risk_label"] = label
+        sentence["train_likeness"] = (
+            None if top_risk is None else 1.0 - float(top_risk)
+        )
+        sentence["train_likeness_label"] = label
+        sentence["train_likeness_scope"] = selected
+        sentence["train_likeness_prompt"] = (sentence.get("prompt") or {}).get(
+            "train_likeness"
+        )
+        sentence["train_likeness_generated"] = (sentence.get("generated") or {}).get(
+            "train_likeness"
+        )
+        sentence["train_likeness_overall"] = (sentence.get("overall") or {}).get(
+            "train_likeness"
+        )
+        sentence["explain"] = {
+            "coverage_risk": "0.6*(1-coverage_exact)+0.4*min(1,gap_ratio_mean)",
+            "model_risk": "1-model_likelihood_percentile",
+            "hallucination_risk": "0.5*coverage_risk+0.5*model_risk",
+            "train_likeness": "1-hallucination_risk",
+        }
+        summary["train_likeness"] = sentence["train_likeness"]
+        summary["train_likeness_label"] = label
+        summary["train_likeness_scope"] = selected
+        summary["coverage_exact"] = coverage
+        summary["hallucination_risk"] = top_risk
+        summary["risk_label"] = label
+        voronoi["summary"] = summary
 
     def _sample_next(
         self,
@@ -2684,6 +2959,7 @@ class Runtime:
         top_k: int = 40,
         seed: int = 42,
         evaluate_only: bool = False,
+        use_training_context: Optional[bool] = None,
     ) -> Dict[str, Any]:
         self._require_model()
         with self.model_lock:
@@ -2698,14 +2974,42 @@ class Runtime:
         ids_map = special_ids(self.tokenizer)
         bos = int(ids_map["<bos>"])
         eos = int(ids_map["<eos>"])
+        use_ctx = (
+            bool(self.config.data.use_training_context)
+            if use_training_context is None
+            else bool(use_training_context)
+        )
+        context_info: Dict[str, Any] = {"found": False, "disabled": not use_ctx}
         prompt_ids = self.tokenizer.encode(prompt, add_special_tokens=False).ids if prompt else []
-        all_ids = [bos] + [int(i) for i in prompt_ids]
+        prefix_ids: List[int] = []
+        if use_ctx and prompt:
+            context_info = self._training_context(prompt)
+            if context_info.get("found"):
+                prompt_ids = list(context_info["prompt_ids"])
+                prefix_ids = list(context_info["prefix_ids"])
+        all_ids = [bos] + [int(i) for i in prefix_ids] + [int(i) for i in prompt_ids]
         ctx = int(self.config.model.context_length)
 
-        prompt_records = self.collect_sequence(all_ids, ctx, model=model, specs=specs)
-        # collect_sequence returns positions relative to all_ids (bos=0).
-        for rec in prompt_records:
-            rec["kind"] = "prompt"
+        if prefix_ids:
+            prompt_start_pos = 1 + len(prefix_ids)
+            prompt_end_pos = prompt_start_pos + len(prompt_ids)
+            all_prompt_records = self.collect_sequence(all_ids, ctx, model=model, specs=specs)
+            prompt_records = [
+                rec
+                for rec in all_prompt_records
+                if prompt_start_pos <= int(rec["position"]) < prompt_end_pos
+            ]
+            for i, rec in enumerate(prompt_records):
+                rec["position"] = i + 1
+                rec["kind"] = "prompt"
+            context_info["used_prompt_tokens"] = len(prompt_records)
+            context_info["used_prefix_tokens"] = len(prefix_ids)
+        else:
+            prompt_records = self.collect_sequence(all_ids, ctx, model=model, specs=specs)
+            for rec in prompt_records:
+                rec["kind"] = "prompt"
+            if not prompt_ids:
+                context_info.setdefault("used_prompt_tokens", 0)
         generated_records: List[Dict[str, Any]] = []
         pending_meta: Optional[Dict[str, Any]] = None
         stop_reason = "max_tokens"
@@ -2718,7 +3022,7 @@ class Runtime:
             if any((b < 0x20 and b not in (0x09, 0x0A)) or b == 0x7F for b in raw):
                 blocked.add(tid)
         utf8_pending = b""
-        for tid in all_ids[1:]:
+        for tid in prompt_ids:
             utf8_pending += token_byte_list[int(tid)]
             if self._valid_utf8(utf8_pending, final=True):
                 utf8_pending = b""
@@ -2890,8 +3194,10 @@ class Runtime:
         voronoi = self._voronoi_analyze_tokens(records, out_tokens)
         calibration = self._likelihood_calibration(model)
         sentence = self._sentence_summary(out_tokens, calibration, prompt)
+        self._merge_risk(sentence, voronoi)
         return {
             "prompt": prompt,
+            "context": jsonable(context_info),
             "evaluate_only": bool(evaluate_only),
             "prompt_text": prompt_text,
             "generated_text": gen_text,

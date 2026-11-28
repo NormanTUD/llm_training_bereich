@@ -1602,6 +1602,13 @@ class Runtime:
     # --------------------------------------------------------------- status
     def status(self) -> Dict[str, Any]:
         snap = self.state.snapshot()
+        if not self.ready and self.live_ready:
+            step = self.live_meta.get("checkpoint_step")
+            snap["message"] = (
+                f"Live-Feature-Space bereit (Step {step}) — Scores für das geladene Modell verfügbar."
+                if step is not None
+                else "Live-Feature-Space bereit — Scores für das geladene Modell verfügbar."
+            )
         snap["ready"] = self.ready
         snap["model_ready"] = self.model_ready
         snap["running"] = self.is_running()

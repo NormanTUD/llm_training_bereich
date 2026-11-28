@@ -1005,6 +1005,9 @@ async function loadLiveReady(st) {
     S.space = null;
     S.rawPoints = null;
     if (S.status) await loadSpace();
+    if (S.generation && !S.generation.scoring_available) {
+      toast("Live-Scores sind bereit. Im Generator „Feature-Space-Scores jetzt holen“ klicken.", "ok");
+    }
   } catch (err) {
     if (err.readiness) renderReadiness(err.readiness);
   }
@@ -3405,9 +3408,17 @@ function renderGeneration() {
       : (g.context?.disabled ? "aus" : "nicht gefunden · Prompt-Kontext")],
   ].map(([k, v]) => `<div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(String(v ?? "–"))}</div>`).join("");
   if (!g.scoring_available) {
-    const note = document.createElement("p");
-    note.className = "hint";
-    note.textContent = "Der Text und die Next-Token-Entropie sind verfügbar; Cluster-/Novelty-Scores folgen, sobald Aktivierungen, Statistik und Cluster fertig sind.";
+    const note = document.createElement("div");
+    note.className = "row gap";
+    const text = document.createElement("p");
+    text.className = "hint";
+    text.textContent = "Der Text und die Next-Token-Entropie sind verfügbar; die Feature-Space-Scores fehlen noch. Sobald der Live-Build bereit ist, hier nachladen.";
+    const btn = document.createElement("button");
+    btn.className = "btn small";
+    btn.textContent = "Feature-Space-Scores jetzt holen";
+    btn.addEventListener("click", () => runGeneration(Boolean(g.evaluate_only)));
+    note.appendChild(text);
+    note.appendChild(btn);
     $("genOverall").appendChild(note);
   }
   const specRows = Object.entries(g.spec_summary || {}).map(([key, s]) => `

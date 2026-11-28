@@ -607,9 +607,19 @@ p_{\mathrm{nn}}(x)=\frac{1}{|\mathcal{C}_\ell|}\sum_{i\in\mathcal{C}_\ell}\mathb
 ```
 
 Dabei ist \(\mathcal{S}_\ell\) die Menge aller Trainingspunkte im Layer; jeder
-Trainingspunkt ist ein exakter Voronoi-Kern. \(p_{\mathrm{nn}}\) wird gegen
-eine Stichprobe von Trainingspunkten kalibriert, ist aber nur noch eine
-Diagnosegröße. Entscheidend ist der lokale Coverage-Ball:
+Trainingspunkt ist ein exakter Voronoi-Kern. Die angezeigte Trainingsnähe ist
+jetzt eine echte per-Cluster-Messung und **kein** binärer Coverage-Wert:
+
+```math
+\text{cluster\_likeness}
+=1-\operatorname{mean}_{t,\ell}\left(0.6\,p_{\mathrm{nn}}+0.4\,p_{\mathrm{cell}}\right)
+```
+
+Jeder Token wird also gegen die empirische Verteilung seiner Voronoi-Region
+gemessen. \(p_{\mathrm{nn}}\) und \(p_{\mathrm{cell}}\) werden kontinuierlich
+über alle Tokens und Layer gemittelt; es gibt keinen Exact-Train-Shortcut, der
+den Score auf 100 % springen lässt. Der lokale Coverage-Ball bleibt als
+Diagnosegröße erhalten:
 
 Zusätzlich gibt es pro Layer grobe k-Means-Regionen mit Zentren \(c_j\):
 
@@ -659,15 +669,11 @@ und als \(1-p_{\text{likelihood}}\) zum Halluzinationsrisiko:
 +0.5\,(1-p_{\text{likelihood}}).
 ```
 
-Für den Prompt gilt: Wird er exakt in der **Trainings-Tokensequenz** gefunden
-(Train-Split), wird er nicht als Halluzination gewertet —
-\(\text{hallucination\_risk}=0\). Die Feature-Coverage wird weiterhin
-angezeigt, sie kann bei einer Live-Stichprobe niedriger sein, weil nicht alle
-Trainingspunkte als Seeds im Sample liegen. Für Val/Unknown-Split gilt
-stattdessen \(\text{hallucination\_risk}=\text{coverage\_risk}\). Der große
-Score ist \(1-\text{hallucination\_risk}\) und aggregiert das Maximum aus
-Prompt, Generierung und Gesamt, damit ein untypischer Prompt nicht durch eine
-gut gedeckte Generierung verdeckt wird.
+Das Halluzinationsrisiko bleibt eine separate Diagnose. Der große Score ist
+jetzt die **Cluster-Trainingsnähe** aus der per-Cluster-Messung; Prompt,
+Generierung und Gesamt werden getrennt ausgewiesen. Zusätzlich zeigt die GUI
+den vollständigen Prompt, die Fortsetzung und eine Satz-für-Satz-Tabelle mit
+eigenem Cluster-Score.
 
 Pro Layer wird zusätzlich die Hit-Rate der groben Regionen ausgegeben:
 
@@ -793,14 +799,20 @@ Textauszug.
   Prompt in der exakten Trainings-Tokensequenz gefunden, nutzt der Generator
   die gespeicherten Trainings-Aktivierungen und den damaligen Kontext; im
   Train-Split wird der Prompt nicht als Halluzination gewertet.
-- **Automatische Analyse:** Nach „Vervollständigen“/„Nur analysieren“ werden
-  Feature-Space, Voronoi-Layer, Satzrisiko und Token-Trajektorie automatisch
-  geladen. Wird ein Live-Build erst danach fertig, wiederholt die GUI die
-  Analyse automatisch mit den neuen Scores.
-- **Trainingsnähe des Satzes (Voronoi):** großer Score für das
-  Gesamt-Halluzinationsrisiko, Tabelle mit Prompt/Generiert/Gesamt: exakte
-  Coverage, Coarse-Coverage, Gap-Ratio, Modell-Perzentil, Coverage-Risiko,
-  Halluzinationsrisiko, besuchte Regionen und Tokenzahl.
+- **Immer Generieren + Messen:** Der frühere Button „Nur analysieren“ ist
+  entfernt. Jede Analyse erzeugt sofort eine Fortsetzung und misst Prompt und
+  Generierung.
+- **Automatische Analyse:** Feature-Space, Voronoi-Layer, Cluster-Score,
+  Satzaufteilung und 3D-Universum werden automatisch geladen. Wird ein neues
+  Modell oder ein Live-Build fertig, wiederholt die GUI die Messung mit den
+  neuen Scores.
+- **Trainingsnähe des Satzes (Cluster-Perzentil):** großer Score für die
+  per-Cluster-Trainingsnähe, Prompt- und Fortsetzungstext, Tabelle mit
+  Prompt/Generiert/Gesamt plus Satz-für-Satz-Tabelle.
+- **3D-Universum:** gestapelte Layer-Würfel (unten Layer 0), PCA-Seifenblasen
+  pro Layer, Farbe nach Korpus-Häufigkeit, Token-Pfade durch alle Layer.
+  Mausziehen dreht, Mausrad zoomt. Button berechnet die vollen Daten für das
+  aktuelle Modell.
 - **Voronoi pro Layer:** Heatmap der getroffenen Regionen pro Space/Layer
   plus Tabelle mit Coverage exakt/coarse, Gap-Ratio, Hit-Rate, Unhit,
   NN-Perzentil, Coarse-`p_cell`, Zellanteil und Anzahl exakter Seeds.

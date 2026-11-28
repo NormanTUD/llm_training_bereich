@@ -165,15 +165,18 @@ sichtbar; bei einer Live-Stichprobe kann sie niedriger sein, weil nur ein Teil
 der Trainingspunkte als Seeds im Sample liegt. Ein exakter Treffer im
 Val-Split wird dagegen weiterhin über die Feature-Coverage bewertet.
 
-Der große Score ist:
+Der große Score ist jetzt die **per-Cluster-Trainingsnähe**, nicht mehr
+\(1-\text{hallucination\_risk}\):
 
 ```math
-\text{train\_likeness}=1-\text{hallucination\_risk}
+\text{cluster\_likeness}
+=1-\operatorname{mean}_{t,\ell}\left(0.6\,p_{\mathrm{nn}}+0.4\,p_{\mathrm{cell}}\right)
 ```
 
-Das Top-Level-Risiko ist das **Maximum** aus Prompt, Generierung und Gesamt,
-damit ein untypischer Prompt nicht durch eine gut gedeckte Generierung
-verdeckt wird. Die Tabelle zeigt die Segmente getrennt.
+Jeder Token wird gegen die empirische Verteilung seiner Voronoi-Region
+gemessen. Das Halluzinationsrisiko bleibt als separate Diagnose sichtbar und
+wird nicht mehr für den großen Score verwendet. Die Tabelle zeigt Prompt,
+Generierung und Gesamt getrennt; zusätzlich gibt es eine Satz-für-Satz-Tabelle.
 
 ## Labels
 

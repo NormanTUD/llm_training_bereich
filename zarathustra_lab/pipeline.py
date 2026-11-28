@@ -2175,7 +2175,10 @@ class Runtime:
                     )
             cells.sort(key=lambda c: c["count"], reverse=True)
             centers = (
-                np.asarray([c["center"] for c in cells if len(c["center"]) >= 2], dtype=np.float32)
+                np.asarray(
+                    [c["center"][:2] for c in cells if len(c["center"]) >= 2],
+                    dtype=np.float32,
+                )
                 if cells
                 else np.zeros((0, 2), dtype=np.float32)
             )

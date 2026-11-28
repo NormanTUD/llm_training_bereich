@@ -1373,7 +1373,10 @@ async function loadAllReady() {
     loadModelSummary(false);
     populateSpaceSelects();
     populateLpcaSpaces();
+    populateUniverseSpaces(S.spaces || []);
+    S.universeK = Number(config.voronoi?.k_per_layer || S.universeK || 64);
     S.layerPca = null;
+    S.universe = null;
     renderDataset();
     renderTraining();
     renderOverview();
@@ -2057,6 +2060,27 @@ function renderUniverseCharts() {
     $("universeLegend").innerHTML = items.map(([label, color]) => `
       <span class="item"><span class="swatch" style="background:${color}"></span>${escapeHtml(label)}</span>
     `).join("");
+  }
+  if ($("universeHint")) {
+    const token = S.generation?.tokens?.[S.selectedGen?.i];
+    if (token) {
+      const pathSpecs = (data.specs || [])
+        .filter((spec) => spec.space === S.universeSpace)
+        .sort((a, b) => Number(a.layer) - Number(b.layer));
+      const parts = pathSpecs.map((spec) => {
+        const key = `${spec.space}:L${spec.layer}`;
+        const voro = token.voronoi?.[key];
+        const grid = token.specs?.[key];
+        const cid = voro?.coarse?.cluster_id ?? grid?.cluster_id;
+        const frac = voro?.coarse?.cell_fraction ?? grid?.cell_fraction;
+        return `L${spec.layer}: Region ${cid ?? "–"}${frac != null ? ` (${fmtPct(frac)})` : ""}`;
+      });
+      $("universeHint").textContent = parts.length
+        ? `Pfad "${String(token.display ?? token.token ?? "").trim()}" · ${parts.join(" · ")}`
+        : "Layer-Würfel mit PCA-Seifenblasen";
+    } else {
+      $("universeHint").textContent = "Layer-Würfel mit PCA-Seifenblasen · Klick/Play im Generator zeigt den Token-Pfad";
+    }
   }
 }
 
@@ -4329,6 +4353,7 @@ function renderGeneration() {
   renderGenFormula();
   renderGenAllLayers();
   renderSentenceLikeness(g);
+  if (S.lastTab === "generator" && S.universe) renderUniverseCharts();
 }
 
 function segmentTrainLikeness(seg) {

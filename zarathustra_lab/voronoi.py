@@ -392,15 +392,17 @@ class VoronoiAnalyzer:
         points = []
         for i in range(len(pos)):
             cid = int(labels[i])
+            full_idx = int(vl.train_idx[pos[i]])
             points.append(
                 {
+                    "idx": full_idx,
                     "x": float(chosen[i, 0]),
                     "y": float(chosen[i, 1]) if chosen.shape[1] > 1 else 0.0,
                     "z": float(chosen[i, 2]) if chosen.shape[1] > 2 else 0.0,
                     "cluster_id": cid,
                     "cell_fraction": float(counts[cid] / total) if total else 0.0,
-                    "token_id": int(tokens[int(vl.train_idx[pos[i]])]),
-                    "token": decode_token(self.tokenizer, int(tokens[int(vl.train_idx[pos[i]])])),
+                    "token_id": int(tokens[full_idx]),
+                    "token": decode_token(self.tokenizer, int(tokens[full_idx])),
                     "voro": True,
                 }
             )

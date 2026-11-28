@@ -207,6 +207,23 @@ textarea { width: 100%; resize: vertical; }
 .chart.tall { height: 340px; }
 .chart.scatter { height: 520px; }
 .chart.small { height: 190px; }
+.chart.mini { height: 235px; }
+
+.pca-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 16px; margin-bottom: 16px; }
+.pca-card { padding: 12px; }
+.pca-card .card-head { margin-bottom: 8px; }
+.pca-card h2 { font-size: 13.5px; }
+.pca-meta { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 7px; font-size: 11px; color: var(--muted); }
+.pca-meta .badge { padding: 2px 7px; }
+.region-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.region-chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  border: 1px solid var(--line); background: var(--bg-2);
+  border-radius: 8px; padding: 6px 9px; font-size: 11.5px; color: var(--text);
+}
+.region-chip .swatch { width: 9px; height: 9px; border-radius: 3px; }
+.region-chip .mono { color: var(--muted); font-family: var(--mono); }
+.region-chip.selected { border-color: rgba(110,231,183,0.55); background: rgba(110,231,183,0.08); }
 
 .table-wrap { overflow: auto; max-height: 420px; border: 1px solid var(--line); border-radius: 10px; }
 .data-table { width: 100%; border-collapse: collapse; font-size: 12px; }

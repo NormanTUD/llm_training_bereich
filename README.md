@@ -75,7 +75,10 @@ einfach mit `python3` ausführen kannst.
   - Pipeline-Fortschritt und Logs
   - actionable Readiness-Meldungen (Titel, Grund, nächste Aktion)
   - Daten-/Tokenizer-Ansicht
+  - eigener Modell-Tab mit Summary des geladenen Checkpoints, Block-/Modul-Tabelle und aktiven Feature-Spaces
   - Loss-Kurven
+  - PCA-Tab über alle Layer gleichzeitig: pro Layer eine PCA-Karte mit Voronoi-Regionen, Token-Punkten und Generator-Trajektorie
+  - Token-Klick markiert dasselbe Token in allen Layern und zeigt die nächsten Voronoi-Regionen ringsum
   - Voronoi-Tab mit exakter Punkt-Voronoi + k-Means-Regionen
   - PCA-Scatter mit Dichte, Voronoi, Seeds und Generator-Trajektorie
   - Hit/Unhit-Heatmap pro Layer und Regionen-Tabelle
@@ -692,7 +695,6 @@ Zusätzlich gibt es:
 
 - eine **Readiness-Box** mit Titel, Erklärung und konkreter Handlungsanweisung
 - den **Live-Feature-Space**-Status mit Fortschritt und Buttons
-- die **Modellbibliothek** zum Speichern/Laden von Checkpoints
 - das **Hyperparameter-Formular** mit Validierung
 - die komplette JSON-Config als Experten-Fallback
 
@@ -701,15 +703,27 @@ Zusätzlich gibt es:
 Korpusstatistik, Train/Val-Balken, Tokenizer-Info, Beispiel-Tokenisierung und
 Textauszug.
 
-### Training
+### Modell
 
 - **Modell-Summary:** Parameteranzahl gesamt/trainierbar, Modell- und
   AdamW-Speicher, Kontext, Vokabular, Weight Tying, grobe FLOPs pro Token,
   KV-Cache-Größe sowie Tabellen pro Block und pro Modul.
-  Die Summary wird aus der Config gebaut (ohne Training) und aktualisiert sich
-  auch für Änderungen im Hyperparameter-Formular; notfalls über
-  „Aktualisieren“.
+- **Geladenes Modell:** Checkpoint-Quelle, Step, Val-Loss, echte Parameterzahl
+  des aktiven Modells und die verfügbaren Live-Feature-Spaces.
+- **Modellbibliothek:** Checkpoints speichern und laden.
+
+### Training
+
 - Loss-Kurve (Train/Val), Checkpoints und History-Tabelle.
+
+### PCA · Alle Layer
+
+- pro Space/Layer eine eigene PCA-Karte mit Trainings-/Val-Punkten
+- grobe Voronoi-Regionen (bzw. PCA-Grid-Zellen, wenn kein Voronoi-Artefakt
+  existiert) als Farbflächen
+- Generierungs-Trajektorie pro Layer, sobald eine Generierung vorliegt
+- Klick auf einen Punkt markiert dasselbe Token in allen Layern und zeigt die
+  nächsten Voronoi-Regionen rund um dieses Token
 
 ### Feature Space
 

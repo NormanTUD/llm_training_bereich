@@ -62,6 +62,17 @@ const S = {
   clusterApplyTimer: null,
   rawTimer: null,
   voroKTimer: null,
+  layerPca: null,
+  layerPcaLoading: false,
+  layerPcaSpace: "",
+  layerPcaSample: 1200,
+  layerPcaK: 64,
+  layerPcaToken: null,
+  layerPcaColor: "coarse",
+  layerPcaShowVoronoi: true,
+  layerPcaShowTokens: false,
+  layerPcaShowGen: true,
+  layerPcaReq: 0,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -213,6 +224,11 @@ async function api(path, opts = {}) {
   return data;
 }
 
+function clickTab(tab) {
+  const btn = document.querySelector(`#tabs button[data-tab="${tab}"]`);
+  if (btn) btn.click();
+}
+
 function initTabs() {
   $$("#tabs button").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -233,7 +249,14 @@ function initTabs() {
       if (tab === "training") {
         if (S.training) renderTraining();
         else if (S.status) renderTrainingLive(S.status);
+      }
+      if (tab === "model") {
+        if (S.modelSummary) renderModelSummary(S.modelSummary);
         loadModelSummary(S.configDirty);
+      }
+      if (tab === "layerpca") {
+        if (S.layerPca) renderLayerPca();
+        else loadLayerPca();
       }
       if (tab === "pipeline" && S.status) renderLiveTraining(S.status);
       if (tab === "data" && S.dataset) renderDataset();
@@ -252,6 +275,55 @@ function initControls() {
   $("btnLiveFull").addEventListener("click", () => triggerLiveBuild(true));
   $("btnSaveCheckpoint").addEventListener("click", saveCheckpoint);
   $("btnModelSummary").addEventListener("click", () => loadModelSummary(S.configDirty));
+  if ($("btnGotoLpca")) $("btnGotoLpca").addEventListener("click", () => clickTab("layerpca"));
+  if ($("btnGotoVoronoi")) $("btnGotoVoronoi").addEventListener("click", () => clickTab("voronoi"));
+
+  if ($("lpcaSpaceSelect")) $("lpcaSpaceSelect").addEventListener("change", () => {
+    S.layerPcaSpace = $("lpcaSpaceSelect").value;
+    loadLayerPca();
+  });
+  if ($("lpcaSampleSelect")) $("lpcaSampleSelect").addEventListener("change", () => {
+    S.layerPcaSample = Number($("lpcaSampleSelect").value) || 1200;
+    loadLayerPca();
+  });
+  if ($("lpcaKInput")) {
+    let t = null;
+    $("lpcaKInput").addEventListener("input", () => {
+      clearTimeout(t);
+      t = setTimeout(() => {
+        S.layerPcaK = Number($("lpcaKInput").value) || 64;
+        loadLayerPca();
+      }, 500);
+    });
+  }
+  if ($("lpcaColorSelect")) $("lpcaColorSelect").addEventListener("change", () => {
+    S.layerPcaColor = $("lpcaColorSelect").value;
+    if (S.layerPca) renderLayerPcaCharts();
+  });
+  if ($("lpcaTokenInput")) {
+    let t = null;
+    $("lpcaTokenInput").addEventListener("input", () => {
+      clearTimeout(t);
+      t = setTimeout(() => {
+        const raw = $("lpcaTokenInput").value.trim();
+        S.layerPcaToken = raw === "" ? null : Math.max(0, Number(raw));
+        loadLayerPca();
+      }, 350);
+    });
+  }
+  if ($("lpcaShowVoronoi")) $("lpcaShowVoronoi").addEventListener("change", () => {
+    S.layerPcaShowVoronoi = $("lpcaShowVoronoi").checked;
+    if (S.layerPca) renderLayerPcaCharts();
+  });
+  if ($("lpcaShowTokens")) $("lpcaShowTokens").addEventListener("change", () => {
+    S.layerPcaShowTokens = $("lpcaShowTokens").checked;
+    if (S.layerPca) renderLayerPcaCharts();
+  });
+  if ($("lpcaShowGen")) $("lpcaShowGen").addEventListener("change", () => {
+    S.layerPcaShowGen = $("lpcaShowGen").checked;
+    if (S.layerPca) renderLayerPcaCharts();
+  });
+  if ($("btnLpcaReload")) $("btnLpcaReload").addEventListener("click", loadLayerPca);
   $("btnValidateConfig").addEventListener("click", validateConfigForm);
   $("btnApplyConfig").addEventListener("click", saveConfigForm);
   $("btnSaveConfig").addEventListener("click", () => saveConfig("clusters"));
@@ -366,6 +438,7 @@ function initControls() {
     if (S.lastTab === "space" && S.points) renderSpaceCharts();
     if (S.lastTab === "generator" && S.generation) renderGenerationCharts();
     if (S.lastTab === "training" && S.training) renderTraining();
+    if (S.lastTab === "layerpca" && S.layerPca) renderLayerPcaCharts();
   }, 140));
 }
 
@@ -1177,6 +1250,8 @@ function resetReadyViews() {
   S.training = null;
   S.generation = null;
   S.selectedGen = null;
+  S.layerPca = null;
+  S.layerPcaToken = null;
   S.step = 0;
   S.loadedReady = false;
   S.liveLoadedBuild = null;
@@ -1271,6 +1346,8 @@ async function loadAllReady() {
     loadCheckpoints();
     loadModelSummary(false);
     populateSpaceSelects();
+    populateLpcaSpaces();
+    S.layerPca = null;
     renderDataset();
     renderTraining();
     renderOverview();
@@ -1546,8 +1623,300 @@ function renderModelSummary(d) {
   $("modelModuleTable").innerHTML = `
     <thead><tr><th>Modul</th><th>Shape</th><th>Params</th></tr></thead>
     <tbody>${moduleRows}</tbody>`;
+
+  const lm = d.loaded_model || {};
+  const loaded = !!lm.present;
+  if ($("modelSourceBadge")) {
+    $("modelSourceBadge").textContent = loaded ? `geladen · Step ${lm.step ?? "?"}` : "kein Modell";
+    $("modelSourceBadge").className = "badge " + (loaded ? "ok" : "muted");
+  }
+  if ($("modelLoadedHint")) {
+    $("modelLoadedHint").textContent = loaded
+      ? `Aktiv: ${lm.source || "unbekannte Quelle"}${lm.live_ready ? " · Live-Spaces berechnet" : ""}`
+      : "Noch kein Checkpoint geladen. Die Summary zeigt den aktuellen Config-Entwurf.";
+  }
+  if ($("modelLoadedInfo")) {
+    const rows = loaded ? [
+      ["Status", "geladen"],
+      ["Checkpoint", lm.source || "–"],
+      ["Step", lm.step ?? "–"],
+      ["Val Loss", fmtNum(lm.val_loss, 4)],
+      ["Parameter (Modell)", Number(lm.total_params || 0).toLocaleString("de-DE")],
+      ["Trainierbar (Modell)", Number(lm.trainable_params || 0).toLocaleString("de-DE")],
+      ["Vokabular", lm.vocab_size ?? "–"],
+      ["Live-Spaces", lm.live_ready ? `${(lm.live_specs || []).length} Layer` : "noch nicht berechnet"],
+    ] : [
+      ["Status", "kein Modell geladen"],
+      ["Hinweis", "Training starten oder Checkpoint laden"],
+      ["Config", `${c.n_layers ?? "?"} Layer · d_model ${c.d_model ?? "?"}`],
+    ];
+    $("modelLoadedInfo").innerHTML = rows
+      .map(([k, v]) => `<div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(String(v ?? "–"))}</div>`)
+      .join("");
+  }
+  if ($("modelSpecTable")) {
+    const specs = (d.active_specs && d.active_specs.length)
+      ? d.active_specs
+      : (lm.live_specs || []);
+    $("modelSpecTable").innerHTML = specs.length
+      ? `<thead><tr><th>Space</th><th>Layer</th><th>Dim</th><th>Label</th></tr></thead>
+         <tbody>${specs.map((s) => `<tr>
+           <td>${escapeHtml(s.space)}</td>
+           <td class="num">L${s.layer}</td>
+           <td class="num">${s.dim}</td>
+           <td>${escapeHtml(s.label || "")}</td>
+         </tr>`).join("")}</tbody>`
+      : `<tbody><tr><td class="hint">Noch keine aktiven Feature-Spaces.</td></tr></tbody>`;
+  }
 }
 
+
+function lpcaSpecLabel(spec) {
+  const space = spec.space === "mlp" ? "FFN / MLP" : spec.space === "residual" ? "Residual" : spec.space;
+  return `${space} · L${spec.layer}`;
+}
+
+function populateLpcaSpaces(extraSpecs = []) {
+  const sel = $("lpcaSpaceSelect");
+  if (!sel) return;
+  const spaces = new Set((S.spaces || []).map((s) => s.space));
+  extraSpecs.forEach((s) => spaces.add(s.space));
+  const list = [...spaces].filter(Boolean);
+  sel.innerHTML = `<option value="">Alle Spaces</option>` +
+    list.map((space) => `<option value="${escapeHtml(space)}">${escapeHtml(space)}</option>`).join("");
+  sel.value = list.includes(S.layerPcaSpace) ? S.layerPcaSpace : "";
+  S.layerPcaSpace = sel.value;
+}
+
+async function loadLayerPca() {
+  if (S.layerPcaLoading) return;
+  const req = ++S.layerPcaReq;
+  S.layerPcaLoading = true;
+  if ($("lpcaLoading")) $("lpcaLoading").textContent = "lade PCA ...";
+  try {
+    const params = new URLSearchParams({
+      sample: String(S.layerPcaSample || 1200),
+      k: String(S.layerPcaK || 64),
+    });
+    if (S.layerPcaSpace) params.set("space", S.layerPcaSpace);
+    if (S.layerPcaToken != null && Number.isFinite(Number(S.layerPcaToken))) {
+      params.set("token", String(Math.max(0, Math.round(Number(S.layerPcaToken)))));
+    }
+    const data = await api(`/api/pca/layers?${params.toString()}`);
+    if (req !== S.layerPcaReq) return;
+    S.layerPca = data;
+    populateLpcaSpaces(data.specs || []);
+    if ($("lpcaWarning")) $("lpcaWarning").classList.add("hidden");
+    renderLayerPca();
+  } catch (err) {
+    if (req !== S.layerPcaReq) return;
+    if ($("lpcaWarning")) {
+      const r = err.readiness || {};
+      $("lpcaWarning").innerHTML = err.readiness
+        ? `<strong>${escapeHtml(r.title || "PCA noch nicht bereit")}</strong><br>${escapeHtml(r.detail || "")}<br><strong>Was tun:</strong> ${escapeHtml(r.actionable || "")}`
+        : escapeHtml(String(err.message || err));
+      $("lpcaWarning").classList.remove("hidden");
+    }
+  } finally {
+    if (req === S.layerPcaReq) {
+      S.layerPcaLoading = false;
+      if ($("lpcaLoading")) $("lpcaLoading").textContent = "";
+    }
+  }
+}
+
+function renderLayerPca() {
+  const data = S.layerPca;
+  const grid = $("lpcaGrid");
+  if (!grid) return;
+  const specs = data?.specs || [];
+  if (!specs.length) {
+    grid.innerHTML = `<div class="card"><div class="hint">Noch keine PCA-Layer verfügbar. Starte ein Training oder lade ein Modell.</div></div>`;
+    renderLayerPcaTables();
+    return;
+  }
+  grid.innerHTML = specs.map((spec, i) => {
+    const pca = spec.pca_explained || [];
+    const regions = spec.has_voronoi
+      ? `${spec.cells?.length ?? 0} Voronoi-Regionen · k=${spec.k}`
+      : `${spec.cells?.length ?? 0} PCA-Grid-Zellen`;
+    const sel = spec.selected;
+    return `<div class="card pca-card">
+      <div class="card-head">
+        <h2>${escapeHtml(lpcaSpecLabel(spec))}</h2>
+        <span class="badge ${spec.has_voronoi ? "ok" : "warn"}">${spec.has_voronoi ? "Voronoi" : "PCA-Grid"}</span>
+      </div>
+      <canvas id="lpcaCanvas${i}" class="chart mini"></canvas>
+      <div class="pca-meta">
+        <span class="badge muted">${spec.dim}D</span>
+        <span class="badge muted">${Number(spec.n_train || 0).toLocaleString("de-DE")} train · ${Number(spec.n_val || 0).toLocaleString("de-DE")} val</span>
+        <span class="badge muted">${regions}</span>
+        <span class="badge muted">PC1 ${pca[0] != null ? fmtPct(pca[0]) : "–"} · PC2 ${pca[1] != null ? fmtPct(pca[1]) : "–"}</span>
+        ${sel ? `<span class="badge ok">Token-Region ${sel.cluster_id ?? "–"} · ${fmtPct(sel.cell_fraction)}</span>` : ""}
+      </div>
+    </div>`;
+  }).join("");
+  renderLayerPcaCharts();
+  renderLayerPcaTables();
+}
+
+function genTrajectoryForSpec(key) {
+  if (!S.generation) return [];
+  const out = [];
+  (S.generation.tokens || []).forEach((token, i) => {
+    const item = token.voronoi?.[key];
+    if (!item || !item.pca) return;
+    out.push({
+      x: item.pca[0],
+      y: item.pca[1],
+      z: item.pca[2] ?? 0,
+      score: 1 - (item.exact?.nn_percentile ?? 1),
+      p_nn: item.exact?.nn_percentile,
+      d_nn: item.exact?.d_nn,
+      cluster_id: item.coarse?.cluster_id,
+      cell_fraction: item.coarse?.cell_fraction,
+      p_cell: item.coarse?.p_cell,
+      coverage: true,
+      token: token.display ?? token.token,
+      kind: token.kind,
+      step: i,
+      tokenIndex: i,
+      specKey: key,
+      voro: true,
+    });
+  });
+  return out;
+}
+
+function renderLayerPcaCharts() {
+  const data = S.layerPca;
+  if (!data) return;
+  (data.specs || []).forEach((spec, i) => {
+    const canvas = $(`lpcaCanvas${i}`);
+    if (!canvas) return;
+    const key = `${spec.space}:L${spec.layer}`;
+    const cells = (spec.cells || []).map((c) => ({
+      key: c.cluster_id,
+      center: c.center,
+      count: c.count,
+      fraction: c.fraction,
+    }));
+    const traj = S.layerPcaShowGen ? genTrajectoryForSpec(key) : [];
+    const pca = spec.pca_explained || [];
+    const densityMax = Math.max(0.0001, ...(spec.points || []).map((p) => Number(p.cell_fraction) || 0));
+    drawScatter(canvas, {
+      background: spec.background,
+      points: spec.points || [],
+      viz: { cells, dims: 2, density: null },
+      colorBy: S.layerPcaColor,
+      densityMax,
+      showVoronoi: S.layerPcaShowVoronoi,
+      showDensity: false,
+      showTokens: S.layerPcaShowTokens,
+      trajectory: traj,
+      trajectoryColor: (p) => likenessColor(p.score ?? 0),
+      highlight: spec.selected ? { x: spec.selected.x, y: spec.selected.y, token: spec.selected.token } : null,
+      xLabel: `PC1${pca[0] != null ? ` (${fmtPct(pca[0])})` : ""}`,
+      yLabel: `PC2${pca[1] != null ? ` (${fmtPct(pca[1])})` : ""}`,
+      onMetricClick: (item) => {
+        if (item.idx == null) return;
+        S.layerPcaToken = item.idx;
+        if ($("lpcaTokenInput")) $("lpcaTokenInput").value = String(item.idx);
+        loadLayerPca();
+      },
+      onTrajectoryClick: (item) => selectGenToken(item.tokenIndex, item.specKey),
+    });
+  });
+}
+
+function renderLayerPcaTables() {
+  const data = S.layerPca;
+  const specs = data?.specs || [];
+  const token = data?.token;
+  if ($("lpcaTokenHint")) {
+    $("lpcaTokenHint").textContent = token
+      ? `Token "${token.token}" · Index ${token.idx} · ${token.split === 1 ? "val" : token.split === 0 ? "train" : "?"}`
+      : "Klicke einen Punkt in einer Karte oder setze einen Token-Index.";
+  }
+  if ($("lpcaLayerHint")) {
+    $("lpcaLayerHint").textContent = `${specs.length} Layer · Quelle ${data?.source === "live" ? "Live" : "Volle Daten"}`;
+  }
+  if ($("lpcaNeighborHint")) {
+    $("lpcaNeighborHint").textContent = token
+      ? "Nächste Voronoi-Regionen in der PCA-Ebene; grün = Region des Tokens."
+      : "Nachbarschaft in der PCA-Ebene";
+  }
+
+  if ($("lpcaTokenTable")) {
+    if (!token) {
+      $("lpcaTokenTable").innerHTML = `<tbody><tr><td class="hint">Kein Token gewählt.</td></tr></tbody>`;
+    } else {
+      const rows = specs.map((spec) => {
+        const sel = spec.selected;
+        if (!sel) {
+          return `<tr><td>${escapeHtml(lpcaSpecLabel(spec))}</td><td class="num">–</td><td class="num">–</td><td class="num">–</td><td class="num">–</td><td>–</td><td class="num">–</td><td class="hint">–</td></tr>`;
+        }
+        const ex = sel.exact || {};
+        const neighbors = (sel.neighbors || [])
+          .filter((n) => !n.is_selected)
+          .slice(0, 4)
+          .map((n) => `#${n.cluster_id}${n.token ? ` ${n.token}` : ""} (${fmtPct(n.fraction)})`)
+          .join(" · ");
+        return `<tr>
+          <td>${escapeHtml(lpcaSpecLabel(spec))}</td>
+          <td class="num">${sel.cluster_id ?? "–"}</td>
+          <td class="num">${fmtPct(sel.cell_fraction)}</td>
+          <td class="num">${fmtNum(sel.distance, 3)}</td>
+          <td class="num">${sel.p_cell != null ? fmtNum(sel.p_cell, 3) : "–"}</td>
+          <td>${ex.seed_token != null ? escapeHtml(ex.seed_token) : "–"}</td>
+          <td class="num">${ex.d_nn != null ? fmtNum(ex.d_nn, 4) : "–"}</td>
+          <td class="hint">${neighbors || "–"}</td>
+        </tr>`;
+      }).join("");
+      $("lpcaTokenTable").innerHTML = `
+        <thead><tr><th>Layer</th><th>Region</th><th>Zellanteil</th><th>Distanz</th><th>p_cell</th><th>Exakter Seed</th><th>d_nn</th><th>Nachbarregionen</th></tr></thead>
+        <tbody>${rows}</tbody>`;
+    }
+  }
+
+  if ($("lpcaLayerTable")) {
+    const rows = specs.map((spec) => {
+      const pca = spec.pca_explained || [];
+      const sel = spec.selected;
+      return `<tr>
+        <td>${escapeHtml(lpcaSpecLabel(spec))}</td>
+        <td class="num">${spec.dim}</td>
+        <td class="num">${Number(spec.n_train || 0).toLocaleString("de-DE")}</td>
+        <td class="num">${Number(spec.n_val || 0).toLocaleString("de-DE")}</td>
+        <td class="num">${spec.cells?.length ?? 0}</td>
+        <td class="num">${fmtPct(pca[0])}</td>
+        <td class="num">${fmtPct(pca[1])}</td>
+        <td class="num">${sel ? sel.cluster_id ?? "–" : "–"}</td>
+        <td class="num">${sel ? fmtPct(sel.cell_fraction) : "–"}</td>
+      </tr>`;
+    }).join("");
+    $("lpcaLayerTable").innerHTML = `
+      <thead><tr><th>Layer</th><th>Dim</th><th>Train</th><th>Val</th><th>Regionen</th><th>PC1</th><th>PC2</th><th>Token-Region</th><th>Zellanteil</th></tr></thead>
+      <tbody>${rows}</tbody>`;
+  }
+
+  if ($("lpcaNeighbors")) {
+    if (!token) {
+      $("lpcaNeighbors").innerHTML = `<span class="hint">Kein Token gewählt.</span>`;
+    } else {
+      const chips = specs.filter((s) => s.selected).map((spec) => {
+        const sel = spec.selected;
+        return (sel.neighbors || []).slice(0, 6).map((n) => `
+          <span class="region-chip ${n.is_selected ? "selected" : ""}">
+            <span class="swatch" style="background:${catColor(n.cluster_id)}"></span>
+            <strong>${escapeHtml(lpcaSpecLabel(spec))}</strong> · Region ${n.cluster_id}
+            <span class="mono">${n.token ? `${escapeHtml(String(n.token).trim())} · ` : ""}${fmtPct(n.fraction)} · d ${fmtNum(n.distance_2d, 3)}</span>
+          </span>`).join("");
+      }).join("");
+      $("lpcaNeighbors").innerHTML = chips || `<span class="hint">Keine Regionen gefunden.</span>`;
+    }
+  }
+}
 
 function scheduleClusterApply() {
   clearTimeout(S.clusterApplyTimer);
@@ -2724,6 +3093,31 @@ function drawScatter(canvas, opts) {
       ctx.stroke();
       plotPoints.push({ px: x, py: y, item: p, kind: "trajectory" });
     });
+  }
+
+  if (opts.highlight && Number.isFinite(opts.highlight.x) && Number.isFinite(opts.highlight.y)) {
+    const hx = mapX(opts.highlight.x);
+    const hy = mapY(opts.highlight.y);
+    ctx.strokeStyle = "rgba(251,191,36,0.30)";
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.arc(hx, hy, 13, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = "#fbbf24";
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.arc(hx, hy, 8, 0, Math.PI * 2);
+    ctx.stroke();
+    const hl = String(opts.highlight.token || "").replace(/\s+/g, " ").trim().slice(0, 18);
+    if (hl) {
+      ctx.font = "10px ui-monospace, monospace";
+      ctx.textAlign = "left";
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = "rgba(8,13,19,0.9)";
+      ctx.strokeText(hl, hx + 11, hy - 11);
+      ctx.fillStyle = "#fde68a";
+      ctx.fillText(hl, hx + 11, hy - 11);
+    }
   }
 
   if (opts.showTokens) {

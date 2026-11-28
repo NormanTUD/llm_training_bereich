@@ -1222,9 +1222,57 @@ class Runtime:
         layers = int(cfg.model.n_layers)
         per_block_flops = 4 * d * d + 2 * d * ff + 2 * ctx * d
         forward_flops = layers * per_block_flops + d * vocab_size
+        active_specs: List[Dict[str, Any]] = []
+        src = self._active_source()
+        if src is not None:
+            active_specs = [
+                {
+                    "space": str(spec["space"]),
+                    "layer": int(spec["layer"]),
+                    "label": str(spec.get("label", f"{spec['space']} L{spec['layer']}")),
+                    "dim": int(spec.get("dim", 0)),
+                }
+                for spec in src["activation_index"].get("specs", [])
+            ]
+        loaded_model: Dict[str, Any] = {"present": bool(self.model_ready)}
+        if self.model_ready and self.model is not None:
+            try:
+                real_total = sum(int(p.numel()) for p in self.model.parameters())
+                real_trainable = sum(
+                    int(p.numel()) for p in self.model.parameters() if p.requires_grad
+                )
+                live_specs = [
+                    {
+                        "space": str(spec["space"]),
+                        "layer": int(spec["layer"]),
+                        "label": str(spec.get("label", f"{spec['space']} L{spec['layer']}")),
+                        "dim": int(spec.get("dim", 0)),
+                    }
+                    for spec in self.live_activation_index.get("specs", [])
+                ]
+                loaded_model.update(
+                    {
+                        "step": self.model_step,
+                        "val_loss": self.model_val_loss,
+                        "source": self.model_source,
+                        "total_params": real_total,
+                        "trainable_params": real_trainable,
+                        "config": dict(self.model.cfg.__dict__),
+                        "vocab_size": int(self.model.vocab_size),
+                        "live_ready": bool(self.live_ready),
+                        "live_specs": live_specs,
+                    }
+                )
+            except Exception as exc:  # noqa: BLE001
+                loaded_model["error"] = str(exc)
+                loaded_model["step"] = self.model_step
+                loaded_model["source"] = self.model_source
         return {
             "config": dict(cfg.model.__dict__),
             "vocab_size": vocab_size,
+            "loaded_model": loaded_model,
+            "active_specs": active_specs,
+            "live_ready": bool(self.live_ready),
             "total_params": total,
             "trainable_params": trainable,
             "non_trainable_params": total - trainable,
@@ -1938,6 +1986,325 @@ class Runtime:
             "metrics_available": bool(metrics),
             "source": src["name"],
             "source_meta": jsonable(src["meta"]),
+            "readiness": self.readiness(),
+            "config": jsonable(cfg.to_dict()),
+        }
+
+    def pca_layer_overview(
+        self,
+        space: Optional[str] = None,
+        sample: int = 1200,
+        k: Optional[int] = None,
+        token_idx: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """PCA scatter + Voronoi regions for every active space/layer.
+
+        This is the data source for the "PCA · Alle Layer" tab.  Every layer gets
+        a compact point cloud, its coarse Voronoi cells (or PCA grid cells when
+        no exact Voronoi artifact exists) and - if a token index is supplied -
+        the regions around that token in every layer.
+        """
+        src = self._active_source()
+        if src is None:
+            raise RuntimeError(self.readiness()["actionable"])
+        cfg = src["config"]
+        run_dir = Path(src["run_dir"])
+        token_data = src["token_data"]
+        tokens = np.load(run_dir / "tokens.npy", mmap_mode="r")
+        split_arr = np.asarray(token_data["split"])
+        train_idx, val_idx = split_indices(token_data, cfg.activations.exclude_special)
+        n_total = int(tokens.shape[0])
+
+        space_order = {s: i for i, s in enumerate(cfg.activations.spaces)}
+        specs = [
+            spec
+            for spec in src["activation_index"].get("specs", [])
+            if not space or str(spec["space"]) == space
+        ]
+        specs.sort(
+            key=lambda spec: (
+                space_order.get(str(spec["space"]), 99),
+                int(spec["layer"]),
+            )
+        )
+
+        voro_src = self._active_voronoi()
+        analyzer = voro_src["analyzer"] if voro_src is not None else None
+        voro_keys: set = set()
+        if analyzer is not None:
+            voro_keys = {
+                (str(meta["space"]), int(meta["layer"]))
+                for meta in analyzer.layers()
+            }
+
+        sample = max(200, int(sample))
+        k_req = int(k) if k is not None else int(cfg.voronoi.k_per_layer)
+        selected_global: Optional[Dict[str, Any]] = None
+        out_specs: List[Dict[str, Any]] = []
+
+        for spec in specs:
+            s_space = str(spec["space"])
+            s_layer = int(spec["layer"])
+            label = str(spec.get("label", f"{s_space} L{s_layer}"))
+            stats = load_stats(cfg, s_space, s_layer)
+            coords = load_pca_coords(cfg, s_space, s_layer, mmap_mode="r")
+            dim = int(stats["dim"])
+            pca_explained = [float(x) for x in stats["pca_explained"][:4]]
+            rng = np.random.default_rng(
+                cfg.activations.seed + 7717 + 101 * s_layer + len(s_space)
+            )
+
+            n_train_take = min(len(train_idx), max(150, sample // 2))
+            n_val_take = min(len(val_idx), max(80, sample // 4))
+            bg_train = (
+                np.sort(rng.choice(train_idx, size=n_train_take, replace=False))
+                if n_train_take < len(train_idx)
+                else train_idx
+            )
+            bg_val = (
+                np.sort(rng.choice(val_idx, size=n_val_take, replace=False))
+                if n_val_take < len(val_idx)
+                else val_idx
+            )
+            sample_idx = np.concatenate([bg_train, bg_val]) if bg_val.size else bg_train
+            sample_split = (
+                np.concatenate(
+                    [
+                        np.zeros(len(bg_train), dtype=np.int8),
+                        np.ones(len(bg_val), dtype=np.int8),
+                    ]
+                )
+                if bg_val.size
+                else np.zeros(len(bg_train), dtype=np.int8)
+            )
+            xy = np.asarray(coords[sample_idx, :2], dtype=np.float32)
+
+            has_voronoi = (s_space, s_layer) in voro_keys
+            cells: List[Dict[str, Any]] = []
+            labels_by_index: Optional[np.ndarray] = None
+            if has_voronoi:
+                vl = analyzer.layer(s_space, s_layer)
+                coarse = vl.coarse(k_req)
+                centroids = np.asarray(coarse["centroids"], dtype=np.float32)
+                comps = stats["pca_components"][:, :2]
+                centroids_pca = (
+                    (centroids - stats["pca_mean"][None, :]) @ comps
+                ).astype(np.float32)
+                counts = np.asarray(coarse["cell_counts"], dtype=np.int64)
+                total = float(counts.sum()) if counts.size else 0.0
+                labels_all = np.asarray(coarse["labels_train"], dtype=np.int64)
+                labels_by_index = np.full(n_total, -1, dtype=np.int64)
+                labels_by_index[np.asarray(vl.train_idx, dtype=np.int64)] = labels_all
+                first_token: Dict[int, int] = {}
+                for j, cid in enumerate(labels_all):
+                    cid = int(cid)
+                    if cid not in first_token:
+                        first_token[cid] = int(tokens[int(vl.train_idx[j])])
+                for cid in range(len(counts)):
+                    if counts[cid] <= 0:
+                        continue
+                    tok_id = first_token.get(int(cid))
+                    cells.append(
+                        {
+                            "cluster_id": int(cid),
+                            "count": int(counts[cid]),
+                            "fraction": float(counts[cid] / total) if total else 0.0,
+                            "center": [
+                                float(v) for v in centroids_pca[cid][:2]
+                            ],
+                            "token_id": tok_id,
+                            "token": decode_token(self.tokenizer, tok_id)
+                            if tok_id is not None
+                            else "",
+                            "radius_q95": float(coarse["cell_radius_q95"][cid]),
+                            "mean_distance": float(coarse["cell_mean"][cid]),
+                        }
+                    )
+            else:
+                viz = build_viz_grid(
+                    cfg,
+                    s_space,
+                    s_layer,
+                    stats,
+                    coords,
+                    train_idx,
+                )
+                for cell in viz.get("cells", []):
+                    cells.append(
+                        {
+                            "cluster_id": int(cell.get("key", len(cells))),
+                            "count": int(cell.get("count", 0)),
+                            "fraction": float(cell.get("fraction", 0.0)),
+                            "center": [float(v) for v in cell.get("center", [])[:2]],
+                            "token_id": None,
+                            "token": "",
+                            "radius_q95": None,
+                            "mean_distance": None,
+                        }
+                    )
+            cells.sort(key=lambda c: c["count"], reverse=True)
+            centers = (
+                np.asarray([c["center"] for c in cells if len(c["center"]) >= 2], dtype=np.float32)
+                if cells
+                else np.zeros((0, 2), dtype=np.float32)
+            )
+            frac_by_id = {int(c["cluster_id"]): float(c["fraction"]) for c in cells}
+
+            points: List[Dict[str, Any]] = []
+            for row, raw_idx in enumerate(sample_idx):
+                idx = int(raw_idx)
+                cid = -1
+                if labels_by_index is not None and 0 <= idx < len(labels_by_index):
+                    cid = int(labels_by_index[idx])
+                if cid < 0 and centers.size:
+                    cid = int(
+                        cells[
+                            int(
+                                np.argmin(
+                                    np.square(centers - xy[row]).sum(axis=1)
+                                )
+                            )
+                        ]["cluster_id"]
+                    )
+                tok_id = int(tokens[idx])
+                points.append(
+                    {
+                        "idx": idx,
+                        "x": float(xy[row, 0]),
+                        "y": float(xy[row, 1]),
+                        "split": int(sample_split[row]),
+                        "cluster_id": int(cid),
+                        "cell_fraction": float(frac_by_id.get(cid, 0.0)),
+                        "token_id": tok_id,
+                        "token": decode_token(self.tokenizer, tok_id),
+                        "voro": True,
+                    }
+                )
+
+            selected: Optional[Dict[str, Any]] = None
+            if token_idx is not None and 0 <= int(token_idx) < n_total:
+                idx = int(token_idx)
+                sel_xy = np.asarray(coords[idx, :2], dtype=np.float32)
+                tok_id = int(tokens[idx])
+                sel: Dict[str, Any] = {
+                    "idx": idx,
+                    "x": float(sel_xy[0]),
+                    "y": float(sel_xy[1]),
+                    "split": int(split_arr[idx]) if idx < len(split_arr) else -1,
+                    "token_id": tok_id,
+                    "token": decode_token(self.tokenizer, tok_id),
+                    "has_voronoi": bool(has_voronoi),
+                }
+                neighbors: List[Dict[str, Any]] = []
+                if cells:
+                    for cell in cells:
+                        center = cell.get("center") or []
+                        if len(center) < 2:
+                            continue
+                        d2d = float(
+                            np.hypot(sel_xy[0] - center[0], sel_xy[1] - center[1])
+                        )
+                        neighbors.append(
+                            {
+                                "cluster_id": int(cell["cluster_id"]),
+                                "token": cell.get("token", ""),
+                                "token_id": cell.get("token_id"),
+                                "count": int(cell["count"]),
+                                "fraction": float(cell["fraction"]),
+                                "distance_2d": d2d,
+                                "center": [float(center[0]), float(center[1])],
+                                "is_selected": False,
+                            }
+                        )
+                if has_voronoi:
+                    vl = analyzer.layer(s_space, s_layer)
+                    Q = np.asarray(
+                        load_activation(cfg, s_space, s_layer, mmap_mode="r")[idx],
+                        dtype=np.float32,
+                    )[None, :]
+                    res = vl.analyze(Q, k=k_req)[0]
+                    sel["cluster_id"] = int(res["coarse"]["cluster_id"])
+                    sel["cell_fraction"] = float(res["coarse"]["cell_fraction"])
+                    sel["distance"] = float(res["coarse"]["distance"])
+                    sel["p_cell"] = float(res["coarse"]["p_cell"])
+                    sel["covered_coarse"] = bool(res["coarse"]["covered_coarse"])
+                    sel["radius_ratio"] = res["coarse"].get("radius_ratio")
+                    sel["exact"] = res["exact"]
+                    for nb in neighbors:
+                        nb["is_selected"] = nb["cluster_id"] == sel["cluster_id"]
+                else:
+                    if centers.size:
+                        nearest = int(
+                            np.argmin(
+                                np.square(centers - sel_xy[None, :]).sum(axis=1)
+                            )
+                        )
+                        sel["cluster_id"] = int(cells[nearest]["cluster_id"])
+                        sel["cell_fraction"] = float(cells[nearest]["fraction"])
+                        sel["distance"] = float(
+                            np.hypot(
+                                sel_xy[0] - centers[nearest, 0],
+                                sel_xy[1] - centers[nearest, 1],
+                            )
+                        )
+                        for nb in neighbors:
+                            nb["is_selected"] = nb["cluster_id"] == sel["cluster_id"]
+                    else:
+                        sel["cluster_id"] = -1
+                        sel["cell_fraction"] = 0.0
+                        sel["distance"] = None
+                neighbors.sort(
+                    key=lambda nb: (
+                        0 if nb["is_selected"] else 1,
+                        nb["distance_2d"],
+                    )
+                )
+                sel["neighbors"] = neighbors[:8]
+                selected = sel
+                if selected_global is None:
+                    selected_global = {
+                        "idx": idx,
+                        "token_id": tok_id,
+                        "token": sel["token"],
+                        "split": sel["split"],
+                    }
+
+            out_specs.append(
+                {
+                    "space": s_space,
+                    "layer": s_layer,
+                    "label": label,
+                    "dim": dim,
+                    "n_train": int(len(train_idx)),
+                    "n_val": int(len(val_idx)),
+                    "has_voronoi": bool(has_voronoi),
+                    "pca_explained": pca_explained,
+                    "k": int(k_req) if has_voronoi else None,
+                    "background": (
+                        {
+                            "x": xy[sample_split == 1, 0].astype(float).tolist(),
+                            "y": xy[sample_split == 1, 1].astype(float).tolist(),
+                            "split": [1] * int(np.count_nonzero(sample_split == 1)),
+                        }
+                        if np.any(sample_split == 1)
+                        else {"x": [], "y": [], "split": []}
+                    ),
+                    "points": points,
+                    "cells": cells,
+                    "selected": selected,
+                }
+            )
+
+        return {
+            "space": space or "all",
+            "sample": int(sample),
+            "k": int(k_req),
+            "token": selected_global,
+            "specs": out_specs,
+            "n_specs": len(out_specs),
+            "source": src["name"],
+            "source_meta": jsonable(src["meta"]),
+            "voronoi_source": voro_src["name"] if voro_src is not None else None,
             "readiness": self.readiness(),
             "config": jsonable(cfg.to_dict()),
         }

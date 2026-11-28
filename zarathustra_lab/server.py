@@ -144,6 +144,19 @@ class AppHandler(BaseHTTPRequestHandler):
                     )
                 )
                 return
+            if path == "/api/pca/layers":
+                space = self._qstr(q, "space") or None
+                sample = self._qint(q, "sample", 1200)
+                k_raw = self._qstr(q, "k")
+                k = int(k_raw) if k_raw not in {None, ""} else None
+                token_raw = self._qstr(q, "token")
+                token_idx = int(token_raw) if token_raw not in {None, ""} else None
+                self._send_json(
+                    self.runtime.pca_layer_overview(
+                        space=space, sample=sample, k=k, token_idx=token_idx
+                    )
+                )
+                return
             if path == "/api/space/raw_points":
                 space = self._qstr(q, "space", "residual") or "residual"
                 layer = self._qint(q, "layer", 1)

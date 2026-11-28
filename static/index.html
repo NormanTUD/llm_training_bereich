@@ -27,9 +27,11 @@
 <nav class="tabs" id="tabs">
   <button data-tab="pipeline" class="active">Pipeline</button>
   <button data-tab="data">Daten &amp; Tokens</button>
+  <button data-tab="model">Modell</button>
   <button data-tab="training">Training</button>
-  <button data-tab="space">Feature Space</button>
-  <button data-tab="voronoi">Voronoi</button>
+  <button data-tab="layerpca">PCA · Alle Layer</button>
+  <button data-tab="space">Feature Space · Einzellayer</button>
+  <button data-tab="voronoi">Voronoi · Regionen</button>
   <button data-tab="generator">Generator</button>
   <button data-tab="formulas">Formeln &amp; Methodik</button>
 </nav>
@@ -105,26 +107,6 @@
         Token-Fenster. „Auf allen Daten“ zählt die Cluster für den kompletten Korpus
         (kann dauern). Automatische Builds laufen nach jedem Checkpoint, sofern
         <code>live.enabled</code> aktiv ist.
-      </p>
-    </div>
-
-    <div class="card">
-      <div class="card-head">
-        <h2>Modelle</h2>
-        <span class="hint">Checkpoints speichern und laden</span>
-      </div>
-      <div class="controls compact">
-        <label>Name <input id="ckptName" type="text" value="interessantes_modell"></label>
-        <button id="btnSaveCheckpoint" class="btn">Aktuelles Modell speichern</button>
-      </div>
-      <div id="ckptStatus" class="hint"></div>
-      <div class="table-wrap" style="margin-top:10px">
-        <table id="checkpointTable" class="data-table"></table>
-      </div>
-      <p class="hint">
-        Beim Laden wird das Modell für den Generator aktiv. Die vollen Feature-Space-Artefakte
-        gelten dann nicht mehr; die App startet automatisch einen Live-Feature-Space für das
-        geladene Modell. Während des Trainings ist Laden gesperrt, Speichern geht.
       </p>
     </div>
 
@@ -206,36 +188,83 @@
     </div>
   </section>
 
-  <!-- ============================================================ TRAINING -->
-  <section id="tab-training" class="tab-panel">
-    <div class="card">
-      <div class="card-head">
-        <h2>Modell-Summary</h2>
-        <div class="row gap">
-          <span class="hint" id="modelSummaryHint">Parameter, Speicher, grobe FLOPs</span>
-          <button id="btnModelSummary" class="btn ghost">Aktualisieren</button>
-        </div>
-      </div>
-      <div id="modelSummary" class="kv"></div>
-      <div class="grid two" style="margin-top:12px">
-        <div>
-          <h3>Parameter pro Block</h3>
-          <div class="table-wrap">
-            <table id="modelBlockTable" class="data-table"></table>
+  <!-- ================================================================ MODEL -->
+  <section id="tab-model" class="tab-panel">
+    <div class="grid two">
+      <div class="card">
+        <div class="card-head">
+          <h2>Modell-Summary</h2>
+          <div class="row gap">
+            <span class="hint" id="modelSummaryHint">Parameter, Speicher, grobe FLOPs</span>
+            <button id="btnModelSummary" class="btn ghost">Aktualisieren</button>
           </div>
         </div>
-        <div>
-          <h3>Module</h3>
-          <div class="table-wrap">
-            <table id="modelModuleTable" class="data-table"></table>
+        <div id="modelSummary" class="kv"></div>
+        <p class="hint" id="modelLoadedHint" style="margin-top:10px"></p>
+        <div class="grid two" style="margin-top:12px">
+          <div>
+            <h3>Parameter pro Block</h3>
+            <div class="table-wrap">
+              <table id="modelBlockTable" class="data-table"></table>
+            </div>
+          </div>
+          <div>
+            <h3>Module</h3>
+            <div class="table-wrap">
+              <table id="modelModuleTable" class="data-table"></table>
+            </div>
           </div>
         </div>
+        <div class="formula-inline">
+          <div class="math" data-tex="N_{\text{params}} = \sum_i \operatorname{numel}(W_i)"></div>
+        </div>
       </div>
-      <div class="formula-inline">
-        <div class="math" data-tex="N_{\text{params}} = \sum_i \operatorname{numel}(W_i)"></div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>Geladenes Modell</h2>
+          <span class="badge muted" id="modelSourceBadge">–</span>
+        </div>
+        <div id="modelLoadedInfo" class="kv"></div>
+        <h3 style="margin-top:14px">Aktive Feature-Spaces</h3>
+        <div class="table-wrap" style="max-height:300px">
+          <table id="modelSpecTable" class="data-table"></table>
+        </div>
+        <div class="row gap" style="margin-top:10px">
+          <button id="btnGotoLpca" class="btn">PCA aller Layer öffnen</button>
+          <button id="btnGotoVoronoi" class="btn ghost">Voronoi-Regionen öffnen</button>
+        </div>
+        <p class="hint" style="margin-top:10px">
+          Die Summary beschreibt das aktuell geladene Checkpoint-Modell. Nach dem Laden
+          eines gespeicherten Modells werden die Live-Spaces automatisch neu berechnet;
+          die Tabelle zeigt, welche Layer danach für PCA/Voronoi verfügbar sind.
+        </p>
       </div>
     </div>
 
+    <div class="card">
+      <div class="card-head">
+        <h2>Modelle</h2>
+        <span class="hint">Checkpoints speichern und laden</span>
+      </div>
+      <div class="controls compact">
+        <label>Name <input id="ckptName" type="text" value="interessantes_modell"></label>
+        <button id="btnSaveCheckpoint" class="btn">Aktuelles Modell speichern</button>
+      </div>
+      <div id="ckptStatus" class="hint"></div>
+      <div class="table-wrap" style="margin-top:10px">
+        <table id="checkpointTable" class="data-table"></table>
+      </div>
+      <p class="hint">
+        Beim Laden wird das Modell für den Generator aktiv. Die vollen Feature-Space-Artefakte
+        gelten dann nicht mehr; die App startet automatisch einen Live-Feature-Space für das
+        geladene Modell. Während des Trainings ist Laden gesperrt, Speichern geht.
+      </p>
+    </div>
+  </section>
+
+  <!-- ============================================================ TRAINING -->
+  <section id="tab-training" class="tab-panel">
     <div class="grid two">
       <div class="card">
         <div class="card-head">
@@ -258,6 +287,84 @@
       <div class="table-wrap">
         <table id="historyTable" class="data-table"></table>
       </div>
+    </div>
+  </section>
+
+  <!-- ========================================================= ALL LAYER PCA -->
+  <section id="tab-layerpca" class="tab-panel">
+    <div class="card controls-card">
+      <div class="controls">
+        <label>Space
+          <select id="lpcaSpaceSelect">
+            <option value="">Alle Spaces</option>
+          </select>
+        </label>
+        <label>Punkte / Layer
+          <select id="lpcaSampleSelect">
+            <option value="600">600</option>
+            <option value="1200" selected>1 200</option>
+            <option value="2400">2 400</option>
+            <option value="4800">4 800</option>
+          </select>
+        </label>
+        <label>k Regionen
+          <input id="lpcaKInput" type="number" min="2" max="512" value="64">
+        </label>
+        <label>Färbung
+          <select id="lpcaColorSelect">
+            <option value="coarse">Voronoi-Region</option>
+            <option value="split">Train / Val</option>
+            <option value="density">Zellanteil</option>
+          </select>
+        </label>
+        <label>Token-Index
+          <input id="lpcaTokenInput" type="number" min="0" placeholder="z.B. 120">
+        </label>
+        <label class="check"><input type="checkbox" id="lpcaShowVoronoi" checked> Voronoi</label>
+        <label class="check"><input type="checkbox" id="lpcaShowTokens"> Token-Labels</label>
+        <label class="check"><input type="checkbox" id="lpcaShowGen" checked> Generierung</label>
+        <button id="btnLpcaReload" class="btn">Neu laden</button>
+        <span id="lpcaLoading" class="hint"></span>
+      </div>
+      <div id="lpcaWarning" class="warn-box hidden"></div>
+      <p class="hint">
+        Jede Karte ist eine eigene PCA-Projektion eines Layers. Farbflächen sind die
+        groben Voronoi-Regionen (k-Means über die exakten Trainingspunkte); Punkte sind
+        Trainings-/Val-Tokens. Klicke einen Punkt, um dasselbe Token in allen Layern zu
+        markieren und die Regionen ringsum zu sehen. Die Generierungs-Trajektorie wird
+        als weiße Linie überlagert, sobald eine Generierung existiert.
+      </p>
+    </div>
+
+    <div id="lpcaGrid" class="pca-grid"></div>
+
+    <div class="grid two">
+      <div class="card">
+        <div class="card-head">
+          <h2>Voronoi-Regionen um das Token</h2>
+          <span class="hint" id="lpcaTokenHint">Klicke einen Punkt in einer Karte.</span>
+        </div>
+        <div class="table-wrap">
+          <table id="lpcaTokenTable" class="data-table"></table>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <h2>Layer-Übersicht</h2>
+          <span class="hint" id="lpcaLayerHint"></span>
+        </div>
+        <div class="table-wrap">
+          <table id="lpcaLayerTable" class="data-table"></table>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Regionen des gewählten Tokens</h2>
+        <span class="hint" id="lpcaNeighborHint">Nachbarschaft in der PCA-Ebene</span>
+      </div>
+      <div id="lpcaNeighbors" class="region-chips"></div>
     </div>
   </section>
 

@@ -1,0 +1,820 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Los Santos · Voronoi Atlas</title>
+<style>
+  :root{
+    --ink:#f4f0e7;
+    --muted:#a7aebc;
+    --dim:#7e8797;
+    --line:rgba(255,255,255,.10);
+    --gold:#e8c37b;
+    --cyan:#79e4d3;
+    --violet:#b39cff;
+    --rose:#ff8fa3;
+    --serif:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;
+    --sans:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;overflow:hidden;background:#04070b;color:var(--ink);font-family:var(--sans)}
+  #map-shell{position:fixed;inset:0}
+  #map{display:block;width:100%;height:100%;cursor:grab;touch-action:none}
+  #map.dragging{cursor:grabbing}
+  .vignette{
+    position:fixed;inset:0;pointer-events:none;z-index:5;
+    background:
+      radial-gradient(120% 90% at 50% 42%,transparent 48%,rgba(2,4,8,.36) 100%),
+      linear-gradient(180deg,rgba(2,5,10,.16),transparent 18%,transparent 82%,rgba(2,5,10,.36));
+  }
+  .grain{
+    position:fixed;inset:0;pointer-events:none;z-index:6;opacity:.22;mix-blend-mode:soft-light;
+    background-image:radial-gradient(rgba(255,255,255,.18) .5px,transparent .8px);
+    background-size:4px 4px;
+  }
+  .hud{
+    position:fixed;z-index:10;
+    border:1px solid var(--line);
+    background:linear-gradient(145deg,rgba(8,12,18,.78),rgba(8,12,18,.46));
+    backdrop-filter:blur(14px);
+    box-shadow:0 18px 55px rgba(0,0,0,.34);
+    border-radius:14px;
+  }
+  .top-left{top:22px;left:24px;padding:12px 16px 11px}
+  .city{font-family:var(--serif);font-size:clamp(21px,2.6vw,31px);letter-spacing:.06em;line-height:1}
+  .sub{font-family:var(--mono);font-size:9.5px;letter-spacing:.28em;text-transform:uppercase;color:var(--gold);margin-top:6px}
+  .top-right{top:22px;right:24px;padding:10px 13px;font-family:var(--mono);font-size:10.5px;color:var(--muted);line-height:1.6;text-align:right}
+  .top-right strong{color:var(--ink);font-weight:600}
+  .bottom-left{left:24px;bottom:22px;padding:8px;display:flex;flex-direction:column;gap:7px}
+  #minimap{display:block;border-radius:9px;background:#06101a;border:1px solid rgba(255,255,255,.12)}
+  .mini-label{font-family:var(--mono);font-size:8.5px;letter-spacing:.18em;text-transform:uppercase;color:var(--dim);padding-left:2px}
+  .bottom-right{right:24px;bottom:22px;padding:13px 15px;min-width:240px}
+  .district{font-family:var(--serif);font-size:23px;letter-spacing:.02em;line-height:1.1}
+  .district-meta{font-family:var(--mono);font-size:9.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);margin-top:5px}
+  .ramp{height:5px;border-radius:99px;margin-top:12px;background:linear-gradient(90deg,#79e4d3,#e8c37b,#ff8fa3,#b39cff)}
+  .ramp-labels{display:flex;justify-content:space-between;font-family:var(--mono);font-size:8px;letter-spacing:.12em;text-transform:uppercase;color:var(--dim);margin-top:5px}
+  .bottom-center{
+    left:50%;bottom:22px;transform:translateX(-50%);
+    padding:8px 13px;font-family:var(--mono);font-size:9.5px;letter-spacing:.18em;text-transform:uppercase;color:var(--muted);
+    white-space:nowrap;
+  }
+  .compass{
+    position:fixed;z-index:10;right:31px;top:96px;width:46px;height:46px;pointer-events:none;opacity:.8;
+  }
+  .compass .n{position:absolute;top:-13px;left:50%;transform:translateX(-50%);font-family:var(--mono);font-size:9px;color:var(--gold)}
+  .compass .ring{position:absolute;inset:0;border:1px solid rgba(255,255,255,.20);border-radius:99px}
+  .compass .needle{position:absolute;left:50%;top:8px;width:1px;height:30px;background:linear-gradient(180deg,var(--gold),transparent);transform:translateX(-50%)}
+  .compass .needle::before{content:"";position:absolute;top:-2px;left:-3px;border-left:3px solid transparent;border-right:3px solid transparent;border-bottom:7px solid var(--gold)}
+  .toast{
+    position:fixed;left:50%;bottom:74px;transform:translateX(-50%) translateY(8px);
+    z-index:12;opacity:0;pointer-events:none;transition:opacity .3s ease,transform .3s ease;
+    font-family:var(--mono);font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--ink);
+    background:rgba(8,12,18,.82);border:1px solid var(--line);border-radius:999px;padding:7px 13px;backdrop-filter:blur(10px);
+  }
+  .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+  @media(max-width:760px){
+    .top-left{top:14px;left:14px}
+    .top-right{top:14px;right:14px}
+    .bottom-left{left:14px;bottom:14px}
+    .bottom-right{right:14px;bottom:14px;min-width:0;max-width:46vw}
+    .bottom-center{display:none}
+    .compass{display:none}
+    #minimap{width:132px;height:88px}
+  }
+</style>
+</head>
+<body>
+<div id="map-shell">
+  <canvas id="map"></canvas>
+  <div class="vignette"></div>
+  <div class="grain"></div>
+
+  <div class="hud top-left">
+    <div class="city">LOS SANTOS</div>
+    <div class="sub">Voronoi Atlas · District Dominance</div>
+  </div>
+
+  <div class="hud top-right">
+    <div><strong id="zoomLabel">1.00×</strong> · <span id="coordLabel">34.05°N 118.24°W</span></div>
+    <div id="viewLabel">District sovereignty by nearest seed</div>
+  </div>
+
+  <div class="compass"><span class="n">N</span><span class="ring"></span><span class="needle"></span></div>
+
+  <div class="hud bottom-left">
+    <canvas id="minimap" width="210" height="132"></canvas>
+    <div class="mini-label">City overview</div>
+  </div>
+
+  <div class="hud bottom-right">
+    <div class="district" id="districtName">Del Perro</div>
+    <div class="district-meta" id="districtMeta">seed distance · 0.000 · 13 territories</div>
+    <div class="ramp"></div>
+    <div class="ramp-labels"><span>wenige seeds</span><span>viele seeds</span></div>
+  </div>
+
+  <div class="hud bottom-center">Drag · Zoom · Double click reset</div>
+  <div class="toast" id="toast">District boundaries are equidistance lines</div>
+</div>
+
+<script>
+const canvas = document.getElementById("map");
+const ctx = canvas.getContext("2d");
+const minimap = document.getElementById("minimap");
+const mctx = minimap.getContext("2d");
+const zoomLabel = document.getElementById("zoomLabel");
+const coordLabel = document.getElementById("coordLabel");
+const viewLabel = document.getElementById("viewLabel");
+const districtName = document.getElementById("districtName");
+const districtMeta = document.getElementById("districtMeta");
+const toast = document.getElementById("toast");
+
+const W = 1800;
+const H = 1100;
+const DPR_CAP = 2;
+
+const DISTRICTS = [
+  { name:"Chumash",             x:0.19, y:0.27, h:162, s:56, l:48 },
+  { name:"Paleto Bay",          x:0.37, y:0.145,h:188, s:52, l:52 },
+  { name:"Grapeseed",           x:0.77, y:0.31, h:44,  s:58, l:54 },
+  { name:"Sandy Shores",        x:0.69, y:0.235,h:28,  s:62, l:50 },
+  { name:"Vinewood Hills",      x:0.43, y:0.31, h:280, s:58, l:56 },
+  { name:"Rockford Hills",      x:0.35, y:0.42, h:318, s:52, l:56 },
+  { name:"Vespucci",            x:0.20, y:0.47, h:194, s:66, l:54 },
+  { name:"Del Perro",           x:0.25, y:0.60, h:172, s:68, l:52 },
+  { name:"Downtown",            x:0.48, y:0.48, h:214, s:72, l:58 },
+  { name:"Mirror Park",         x:0.58, y:0.38, h:148, s:48, l:50 },
+  { name:"La Mesa",             x:0.61, y:0.57, h:14,  s:66, l:52 },
+  { name:"Los Santos Intl.",    x:0.46, y:0.74, h:38,  s:60, l:54 },
+  { name:"Elysian Island",      x:0.59, y:0.705,h:348, s:46, l:48 }
+];
+
+const LAND = [
+  [0.155,0.215],[0.225,0.115],[0.335,0.085],[0.445,0.115],[0.545,0.085],
+  [0.655,0.115],[0.775,0.165],[0.865,0.265],[0.905,0.395],[0.885,0.525],
+  [0.845,0.650],[0.765,0.765],[0.650,0.845],[0.520,0.885],[0.385,0.865],
+  [0.270,0.805],[0.195,0.705],[0.135,0.580],[0.115,0.445],[0.125,0.315]
+];
+
+const RIVER = [
+  [0.385,0.115],[0.395,0.230],[0.435,0.340],[0.475,0.425],[0.505,0.510],
+  [0.545,0.585],[0.575,0.665],[0.600,0.750],[0.615,0.835]
+];
+
+const HIGHWAYS = [
+  [[0.175,0.640],[0.245,0.590],[0.330,0.525],[0.420,0.485],[0.500,0.470],[0.590,0.490],[0.680,0.540],[0.790,0.590],[0.855,0.650]],
+  [[0.205,0.245],[0.285,0.315],[0.375,0.375],[0.455,0.450],[0.495,0.555],[0.485,0.650],[0.455,0.735],[0.420,0.805]],
+  [[0.325,0.145],[0.405,0.225],[0.475,0.320],[0.560,0.385],[0.665,0.425],[0.780,0.455]],
+  [[0.190,0.500],[0.275,0.535],[0.365,0.575],[0.470,0.615],[0.585,0.640],[0.680,0.680],[0.760,0.740]],
+  [[0.310,0.780],[0.380,0.735],[0.455,0.705],[0.535,0.685],[0.610,0.665],[0.700,0.650]]
+];
+
+const CAR_PATHS = [HIGHWAYS[0], HIGHWAYS[1], HIGHWAYS[2], HIGHWAYS[3]];
+
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return function () {
+    a |= 0;
+    a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function clamp(v,a,b){return Math.max(a,Math.min(b,v));}
+function hsl(h,s,l,a=1){return a>=1?`hsl(${h} ${s}% ${l}%)`:`hsla(${h}, ${s}%, ${l}%, ${a})`;}
+function P(p){return [p[0]*W, p[1]*H];}
+function dist2(a,b){const dx=a[0]-b[0],dy=a[1]-b[1];return dx*dx+dy*dy;}
+
+function catmullPath(ctx2, pts, closed = false) {
+  const p = pts.map(P);
+  if (!p.length) return;
+  ctx2.beginPath();
+  if (p.length < 3) {
+    ctx2.moveTo(p[0][0], p[0][1]);
+    for (let i=1;i<p.length;i++) ctx2.lineTo(p[i][0], p[i][1]);
+    return;
+  }
+  if (closed) {
+    const n = p.length;
+    ctx2.moveTo((p[n-1][0]+p[0][0])/2, (p[n-1][1]+p[0][1])/2);
+    for (let i=0;i<n;i++) {
+      const cur=p[i], nxt=p[(i+1)%n], mid=[(cur[0]+nxt[0])/2,(cur[1]+nxt[1])/2];
+      ctx2.quadraticCurveTo(cur[0],cur[1],mid[0],mid[1]);
+    }
+    ctx2.closePath();
+  } else {
+    ctx2.moveTo(p[0][0],p[0][1]);
+    for (let i=1;i<p.length-1;i++) {
+      const cur=p[i], nxt=p[i+1], mid=[(cur[0]+nxt[0])/2,(cur[1]+nxt[1])/2];
+      ctx2.quadraticCurveTo(cur[0],cur[1],mid[0],mid[1]);
+    }
+    const last=p[p.length-1];
+    ctx2.lineTo(last[0],last[1]);
+  }
+}
+
+function landPath2D() {
+  const path = new Path2D();
+  const p = LAND.map(P);
+  const n = p.length;
+  path.moveTo((p[n-1][0]+p[0][0])/2, (p[n-1][1]+p[0][1])/2);
+  for (let i=0;i<n;i++) {
+    const cur=p[i], nxt=p[(i+1)%n], mid=[(cur[0]+nxt[0])/2,(cur[1]+nxt[1])/2];
+    path.quadraticCurveTo(cur[0],cur[1],mid[0],mid[1]);
+  }
+  path.closePath();
+  return path;
+}
+
+const LAND_PATH = landPath2D();
+const SEEDS = DISTRICTS.map((d) => ({ ...d, wx:d.x*W, wy:d.y*H }));
+const RNG = mulberry32(90210);
+
+function buildField() {
+  const field = document.createElement("canvas");
+  field.width = W;
+  field.height = H;
+  const f = field.getContext("2d");
+  const step = 7;
+  const cols = Math.ceil(W/step);
+  const rows = Math.ceil(H/step);
+  const ids = new Int16Array(cols*rows);
+  const areas = new Array(SEEDS.length).fill(0);
+  for (let gy=0; gy<rows; gy++) {
+    for (let gx=0; gx<cols; gx++) {
+      const x=(gx+0.5)*step, y=(gy+0.5)*step;
+      let best=0, bestD=Infinity;
+      for (let i=0;i<SEEDS.length;i++) {
+        const s=SEEDS[i];
+        const d=(x-s.wx)*(x-s.wx)+(y-s.wy)*(y-s.wy);
+        if (d<bestD){bestD=d;best=i;}
+      }
+      ids[gy*cols+gx]=best;
+      areas[best]+=1;
+      const s=SEEDS[best];
+      f.fillStyle = hsl(s.h,s.s,s.l,0.15);
+      f.fillRect(gx*step,gy*step,step+1,step+1);
+    }
+  }
+  const edge = document.createElement("canvas");
+  edge.width=W; edge.height=H;
+  const e = edge.getContext("2d");
+  e.strokeStyle = "rgba(6,12,18,.55)";
+  e.lineWidth = 2.4;
+  e.beginPath();
+  for (let gy=0; gy<rows; gy++) {
+    for (let gx=0; gx<cols; gx++) {
+      const id=ids[gy*cols+gx];
+      if (gx+1<cols && ids[gy*cols+gx+1]!==id) {
+        const x=(gx+1)*step;
+        e.moveTo(x,gy*step); e.lineTo(x,(gy+1)*step);
+      }
+      if (gy+1<rows && ids[(gy+1)*cols+gx]!==id) {
+        const y=(gy+1)*step;
+        e.moveTo(gx*step,y); e.lineTo((gx+1)*step,y);
+      }
+    }
+  }
+  e.stroke();
+  e.strokeStyle = "rgba(255,255,255,.10)";
+  e.lineWidth = 1;
+  e.stroke();
+
+  f.save();
+  f.globalCompositeOperation = "destination-in";
+  f.fill(LAND_PATH);
+  f.restore();
+  e.save();
+  e.globalCompositeOperation = "destination-in";
+  e.fill(LAND_PATH);
+  e.restore();
+  return { field, edge, ids, cols, rows, step, areas };
+}
+
+function drawRoad(c, pts, width, opts={}) {
+  c.save();
+  catmullPath(c, pts);
+  c.lineCap="round"; c.lineJoin="round";
+  c.strokeStyle = opts.casing || "rgba(4,8,12,.82)";
+  c.lineWidth = width + (opts.casingWidth ?? 4);
+  c.stroke();
+  catmullPath(c, pts);
+  c.strokeStyle = opts.color || "rgba(222,206,170,.58)";
+  c.lineWidth = width;
+  c.stroke();
+  if (opts.dashed) {
+    catmullPath(c, pts);
+    c.setLineDash(opts.dashed);
+    c.strokeStyle = opts.dashColor || "rgba(255,243,210,.52)";
+    c.lineWidth = Math.max(1, width*0.16);
+    c.stroke();
+  }
+  c.restore();
+}
+
+function drawCityGrid(c) {
+  const cx=0.485*W, cy=0.485*H;
+  const areaW=0.13*W, areaH=0.095*H;
+  const rot=0.18;
+  c.save();
+  c.translate(cx,cy);
+  c.rotate(rot);
+  c.strokeStyle="rgba(215,198,160,.24)";
+  c.lineWidth=1.6;
+  for (let i=-4;i<=4;i++) {
+    c.beginPath(); c.moveTo(i/4*areaW,-areaH/2); c.lineTo(i/4*areaW,areaH/2); c.stroke();
+  }
+  for (let j=-3;j<=3;j++) {
+    c.beginPath(); c.moveTo(-areaW/2,j/3*areaH); c.lineTo(areaW/2,j/3*areaH); c.stroke();
+  }
+  c.strokeStyle="rgba(255,235,190,.12)";
+  c.lineWidth=0.8;
+  for (let i=-3;i<=3;i++) {
+    c.beginPath(); c.moveTo(i/4*areaW + areaW*0.02,-areaH/2); c.lineTo(i/4*areaW + areaW*0.02,areaH/2); c.stroke();
+  }
+  c.restore();
+}
+
+function buildMap() {
+  const map = document.createElement("canvas");
+  map.width=W; map.height=H;
+  const c = map.getContext("2d");
+  const {field, edge} = buildField();
+
+  const ocean = c.createLinearGradient(0,0,W,H);
+  ocean.addColorStop(0,"#04111b");
+  ocean.addColorStop(0.45,"#071a27");
+  ocean.addColorStop(1,"#041019");
+  c.fillStyle=ocean;
+  c.fillRect(0,0,W,H);
+
+  c.save();
+  c.strokeStyle="rgba(110,210,230,.055)";
+  c.lineWidth=1.2;
+  for (let i=0;i<28;i++) {
+    const y=(i/27)*H;
+    c.beginPath();
+    for (let x=-40;x<=W+40;x+=18) {
+      const yy=y+Math.sin(x/95+i*1.7)*11;
+      if (x===-40) c.moveTo(x,yy); else c.lineTo(x,yy);
+    }
+    c.stroke();
+  }
+  c.restore();
+
+  c.save();
+  c.clip(LAND_PATH);
+  const land = c.createLinearGradient(0,0,W,H);
+  land.addColorStop(0,"#1b2418");
+  land.addColorStop(0.35,"#2a2b1d");
+  land.addColorStop(0.62,"#203020");
+  land.addColorStop(1,"#17251f");
+  c.fillStyle=land;
+  c.fillRect(0,0,W,H);
+
+  const patches = [
+    [0.28,0.24,330,150,hsl(110,26,30,.20)],
+    [0.72,0.30,380,180,hsl(38,36,28,.20)],
+    [0.50,0.60,330,130,hsl(160,28,26,.18)],
+    [0.58,0.22,220,130,hsl(18,38,30,.16)],
+    [0.18,0.58,260,120,hsl(190,28,24,.12)]
+  ];
+  patches.forEach(([x,y,rx,ry,col]) => {
+    const g=c.createRadialGradient(x*W,y*H,0,x*W,y*H,Math.max(rx,ry));
+    g.addColorStop(0,col); g.addColorStop(1,"transparent");
+    c.fillStyle=g; c.fillRect(0,0,W,H);
+  });
+
+  for (let i=0;i<1800;i++) {
+    const x=RNG()*W, y=RNG()*H;
+    const n=RNG();
+    c.fillStyle = n<0.45 ? "rgba(120,150,95,.055)" : n<0.8 ? "rgba(90,118,80,.045)" : "rgba(210,190,150,.035)";
+    const r=0.7+RNG()*2.1;
+    c.beginPath(); c.arc(x,y,r,0,Math.PI*2); c.fill();
+  }
+
+  c.drawImage(field,0,0);
+  c.drawImage(edge,0,0);
+
+  c.strokeStyle="rgba(90,220,230,.20)";
+  c.lineWidth=5;
+  catmullPath(c,RIVER);
+  c.stroke();
+  c.strokeStyle="rgba(55,160,190,.55)";
+  c.lineWidth=2.6;
+  catmullPath(c,RIVER);
+  c.stroke();
+  c.strokeStyle="rgba(170,240,255,.14)";
+  c.lineWidth=0.8;
+  catmullPath(c,RIVER);
+  c.stroke();
+
+  c.strokeStyle="rgba(215,198,160,.18)";
+  c.lineWidth=1;
+  for (let i=0;i<7;i++) {
+    const t=(i+1)/8;
+    const x=(0.385+t*0.23)*W;
+    const y=(0.115+t*0.72)*H;
+    c.beginPath(); c.moveTo(x-13,y-4); c.lineTo(x+13,y+4); c.stroke();
+  }
+
+  HIGHWAYS.forEach((path, i) => {
+    drawRoad(c, path, i===0 ? 8 : 5.4, {
+      color: i===0 ? "rgba(245,226,185,.55)" : "rgba(210,196,166,.42)",
+      dashed: i===0 ? [12,14] : null
+    });
+  });
+
+  drawCityGrid(c);
+
+  for (let i=0;i<9;i++) {
+    const s=SEEDS[i];
+    const a=RNG()*Math.PI*2;
+    for (let j=0;j<4;j++) {
+      const ang=a+j*0.55;
+      const len=(0.025+RNG()*0.035);
+      const x1=s.x*W, y1=s.y*H;
+      const x2=x1+Math.cos(ang)*len*W, y2=y1+Math.sin(ang)*len*H;
+      c.strokeStyle="rgba(210,196,166,.16)";
+      c.lineWidth=1.1;
+      c.beginPath(); c.moveTo(x1,y1); c.lineTo(x2,y2); c.stroke();
+    }
+  }
+
+  const airport = SEEDS.find(d=>d.name==="Los Santos Intl.");
+  if (airport) {
+    c.save();
+    c.translate(airport.x*W, airport.y*H);
+    c.rotate(-0.28);
+    c.fillStyle="rgba(10,16,20,.7)";
+    c.fillRect(-95,-7,190,14);
+    c.fillStyle="rgba(235,225,195,.55)";
+    c.fillRect(-92,-2.4,184,4.8);
+    c.setLineDash([9,9]);
+    c.strokeStyle="rgba(255,245,215,.38)";
+    c.lineWidth=1;
+    c.beginPath(); c.moveTo(-90,0); c.lineTo(90,0); c.stroke();
+    c.setLineDash([]);
+    c.fillStyle="rgba(120,150,160,.35)";
+    c.fillRect(-80,-22,50,9);
+    c.restore();
+  }
+
+  const port = SEEDS.find(d=>d.name==="Elysian Island");
+  if (port) {
+    c.save();
+    c.translate(port.x*W,port.y*H);
+    c.fillStyle="rgba(80,110,120,.32)";
+    for (let i=0;i<4;i++) c.fillRect(18+i*18,-30,10,60);
+    c.fillStyle="rgba(230,210,160,.25)";
+    c.fillRect(-40,20,44,12);
+    c.restore();
+  }
+
+  const stadium = SEEDS.find(d=>d.name==="La Mesa");
+  if (stadium) {
+    c.save();
+    c.translate(stadium.x*W,stadium.y*H);
+    c.fillStyle="rgba(240,220,160,.14)";
+    c.strokeStyle="rgba(240,220,160,.35)";
+    c.lineWidth=1.2;
+    c.beginPath(); c.ellipse(-38,-8,20,12,0.3,0,Math.PI*2); c.fill(); c.stroke();
+    c.restore();
+  }
+
+  const observatory = SEEDS.find(d=>d.name==="Vinewood Hills");
+  if (observatory) {
+    c.save();
+    c.translate(observatory.x*W+30,observatory.y*H-24);
+    c.fillStyle="rgba(235,225,195,.22)";
+    c.beginPath(); c.arc(0,0,5,0,Math.PI*2); c.fill();
+    c.strokeStyle="rgba(235,225,195,.34)";
+    c.beginPath(); c.arc(0,0,10,0,Math.PI*2); c.stroke();
+    c.restore();
+  }
+
+  c.restore();
+
+  c.save();
+  c.strokeStyle="rgba(105,225,235,.42)";
+  c.lineWidth=2;
+  c.shadowColor="rgba(105,225,235,.45)";
+  c.shadowBlur=14;
+  c.stroke(LAND_PATH);
+  c.restore();
+
+  c.save();
+  c.strokeStyle="rgba(255,255,255,.08)";
+  c.lineWidth=1;
+  c.stroke(LAND_PATH);
+  c.restore();
+
+  return map;
+}
+
+const STATIC_MAP = buildMap();
+let viewW=0, viewH=0, dpr=1, fitZoom=1;
+const camera = { x:W/2, y:H/2, zoom:1 };
+let hovered = -1;
+let pointer = { x:0, y:0, inside:false };
+let dragging = false;
+let dragMoved = 0;
+let lastPointer = { x:0, y:0 };
+let shownToast = false;
+
+function screenToWorld(sx, sy) {
+  return {
+    x: (sx - viewW/2) / camera.zoom + camera.x,
+    y: (sy - viewH/2) / camera.zoom + camera.y
+  };
+}
+function worldToScreen(wx, wy) {
+  return {
+    x: (wx - camera.x) * camera.zoom + viewW/2,
+    y: (wy - camera.y) * camera.zoom + viewH/2
+  };
+}
+function nearestDistrict(wx, wy) {
+  let best=0, bestD=Infinity;
+  SEEDS.forEach((s,i) => {
+    const d=dist2([wx,wy],[s.wx,s.wy]);
+    if (d<bestD){bestD=d;best=i;}
+  });
+  return { index:best, distance:Math.sqrt(bestD) };
+}
+
+function resize() {
+  dpr = Math.min(DPR_CAP, window.devicePixelRatio || 1);
+  viewW = window.innerWidth;
+  viewH = window.innerHeight;
+  canvas.width = Math.round(viewW*dpr);
+  canvas.height = Math.round(viewH*dpr);
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  const fit = Math.min(viewW/W, viewH/H) * 1.16;
+  const hadUserZoom = camera.zoom > 0;
+  fitZoom = fit;
+  if (!hadUserZoom || camera.zoom < fit*0.9) {
+    camera.zoom = fit;
+    camera.x = W/2;
+    camera.y = H/2;
+  }
+  camera.zoom = clamp(camera.zoom, fit*0.72, fit*6.5);
+  drawMinimap();
+}
+
+function drawMinimap() {
+  const mw = minimap.width;
+  const mh = minimap.height;
+  mctx.clearRect(0,0,mw,mh);
+  mctx.fillStyle = "#06101a";
+  mctx.fillRect(0,0,mw,mh);
+  const scale = Math.min(mw/W, mh/H);
+  const ox = (mw - W*scale)/2;
+  const oy = (mh - H*scale)/2;
+  mctx.drawImage(STATIC_MAP, ox, oy, W*scale, H*scale);
+  mctx.strokeStyle = "rgba(255,255,255,.12)";
+  mctx.lineWidth = 1;
+  mctx.strokeRect(ox,oy,W*scale,H*scale);
+  SEEDS.forEach((s,i) => {
+    mctx.fillStyle = i === hovered ? "#fde68a" : hsl(s.h,s.s,Math.min(78,s.l+18));
+    mctx.beginPath(); mctx.arc(ox+s.x*W*scale, oy+s.y*H*scale, i === hovered ? 2.6 : 1.6, 0, Math.PI*2); mctx.fill();
+  });
+  const tl = screenToWorld(0,0);
+  const br = screenToWorld(viewW,viewH);
+  mctx.strokeStyle = "rgba(255,255,255,.55)";
+  mctx.lineWidth = 1;
+  mctx.strokeRect(ox+tl.x*scale, oy+tl.y*scale, (br.x-tl.x)*scale, (br.y-tl.y)*scale);
+}
+
+function pathLengths(path) {
+  const pts = path.map(P);
+  const lens = [];
+  let total = 0;
+  for (let i=1;i<pts.length;i++) {
+    const d = Math.hypot(pts[i][0]-pts[i-1][0], pts[i][1]-pts[i-1][1]);
+    total += d;
+    lens.push(total);
+  }
+  return { pts, lens, total };
+}
+const CAR_GEOM = CAR_PATHS.map(pathLengths);
+
+function carPosition(geom, t) {
+  const { pts, lens, total } = geom;
+  const target = ((t % 1)+1)%1 * total;
+  let i = 1;
+  while (i < lens.length && lens[i] < target) i++;
+  const prevL = i===1 ? 0 : lens[i-2];
+  const segL = lens[i-1]-prevL || 1;
+  const f = (target-prevL)/segL;
+  const a = pts[i-1], b = pts[i];
+  return { x:a[0]+(b[0]-a[0])*f, y:a[1]+(b[1]-a[1])*f, angle:Math.atan2(b[1]-a[1],b[0]-a[0]) };
+}
+
+function drawLabels(time) {
+  const z = camera.zoom / fitZoom;
+  const size = clamp(13 + z*4.5, 12, 24);
+  const showSmall = z > 1.35;
+  ctx.save();
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  SEEDS.forEach((s,i) => {
+    const p = worldToScreen(s.wx,s.wy);
+    if (p.x < -180 || p.x > viewW+180 || p.y < -80 || p.y > viewH+80) return;
+    if (!showSmall && z < 0.85 && i > 8) return;
+    const hover = i === hovered;
+    const alpha = hover ? 1 : 0.82;
+    ctx.font = `${hover ? "600" : "500"} ${hover ? size*1.08 : size}px "Iowan Old Style", "Palatino Linotype", Georgia, serif`;
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = "rgba(3,7,12,.86)";
+    const label = s.name.toUpperCase();
+    ctx.strokeText(label, p.x, p.y - (hover ? 9 : 7));
+    ctx.fillStyle = hover ? "#fff6df" : "rgba(242,236,222,.88)";
+    ctx.fillText(label, p.x, p.y - (hover ? 9 : 7));
+    if (hover) {
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 11 + Math.sin(time*3)*1.4, 0, Math.PI*2);
+      ctx.strokeStyle = hsl(s.h,s.s,Math.min(86,s.l+24),0.9);
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 3.2, 0, Math.PI*2);
+      ctx.fillStyle = "#fff8e8";
+      ctx.fill();
+    }
+  });
+  ctx.restore();
+}
+
+function drawCars(time) {
+  const zoomFactor = camera.zoom / fitZoom;
+  ctx.save();
+  CAR_GEOM.forEach((geom, gi) => {
+    const count = gi === 0 ? 13 : 7;
+    for (let i=0;i<count;i++) {
+      const t = (time*0.000035*(gi%2?1:-1) + i/count + gi*0.11) % 1;
+      const pos = carPosition(geom, t);
+      const p = worldToScreen(pos.x,pos.y);
+      if (p.x < -20 || p.x > viewW+20 || p.y < -20 || p.y > viewH+20) continue;
+      const size = clamp(1.4 + zoomFactor*0.45, 1.4, 2.8);
+      ctx.save();
+      ctx.translate(p.x,p.y);
+      ctx.rotate(pos.angle);
+      ctx.fillStyle = i%3===0 ? "rgba(255,214,110,.92)" : "rgba(160,235,255,.72)";
+      ctx.shadowColor = i%3===0 ? "rgba(255,196,80,.9)" : "rgba(120,220,255,.8)";
+      ctx.shadowBlur = 6;
+      ctx.fillRect(-size*2.4,-size*0.6,size*4.8,size*1.2);
+      ctx.restore();
+    }
+  });
+  ctx.restore();
+}
+
+function drawHoverRule(wx,wy,time) {
+  if (!pointer.inside) return;
+  const near = nearestDistrict(wx,wy);
+  const s = SEEDS[near.index];
+  const p = worldToScreen(s.wx,s.wy);
+  const q = { x:pointer.x, y:pointer.y };
+  ctx.save();
+  ctx.setLineDash([5,5]);
+  ctx.strokeStyle = hsl(s.h,s.s,Math.min(86,s.l+20),0.65);
+  ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(q.x,q.y); ctx.lineTo(p.x,p.y); ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.strokeStyle = "rgba(255,255,255,.72)";
+  ctx.beginPath(); ctx.arc(q.x,q.y,3,0,Math.PI*2); ctx.stroke();
+  ctx.fillStyle = hsl(s.h,s.s,Math.min(86,s.l+20),0.24);
+  ctx.beginPath(); ctx.arc(p.x,p.y,16+Math.sin(time*2.4)*2,0,Math.PI*2); ctx.fill();
+  ctx.restore();
+}
+
+function updateHud(wx,wy) {
+  const near = nearestDistrict(wx,wy);
+  hovered = near.index;
+  const s = SEEDS[hovered];
+  districtName.textContent = s.name;
+  const nb = SEEDS
+    .map((o,i)=>({o,i,d:Math.hypot(o.wx-s.wx,o.wy-s.wy)}))
+    .filter(x=>x.i!==hovered)
+    .sort((a,b)=>a.d-b.d)[0];
+  districtMeta.textContent = `seed distance · ${(near.distance/W).toFixed(3)} · neighbor ${nb.o.name}`;
+  zoomLabel.textContent = `${(camera.zoom/fitZoom).toFixed(2)}×`;
+  const lon = -118.24 + (wx/W-0.5)*1.7;
+  const lat = 34.05 - (wy/H-0.5)*1.1;
+  coordLabel.textContent = `${Math.abs(lat).toFixed(2)}°${lat>=0?"N":"S"} ${Math.abs(lon).toFixed(2)}°${lon>=0?"E":"W"}`;
+  drawMinimap();
+}
+
+let last = 0;
+function render(ts) {
+  requestAnimationFrame(render);
+  if (ts-last < 28) return;
+  last = ts;
+  const time = ts;
+
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  ctx.clearRect(0,0,viewW,viewH);
+  const bg = ctx.createLinearGradient(0,0,viewW,viewH);
+  bg.addColorStop(0,"#03080d");
+  bg.addColorStop(1,"#06111a");
+  ctx.fillStyle=bg;
+  ctx.fillRect(0,0,viewW,viewH);
+
+  ctx.save();
+  ctx.translate(viewW/2,viewH/2);
+  ctx.scale(camera.zoom,camera.zoom);
+  ctx.translate(-camera.x,-camera.y);
+  ctx.drawImage(STATIC_MAP,0,0);
+  ctx.restore();
+
+  drawCars(time);
+  const world = screenToWorld(pointer.x,pointer.y);
+  if (pointer.inside) drawHoverRule(world.x,world.y,time/1000);
+  drawLabels(time/1000);
+
+  ctx.save();
+  ctx.strokeStyle="rgba(255,255,255,.06)";
+  ctx.lineWidth=1;
+  for (let i=1;i<6;i++) {
+    const x=viewW*i/6;
+    ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,viewH); ctx.stroke();
+    const y=viewH*i/6;
+    ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(viewW,y); ctx.stroke();
+  }
+  ctx.restore();
+
+  if (pointer.inside) updateHud(world.x,world.y);
+}
+
+canvas.addEventListener("pointerdown", (ev) => {
+  dragging = true;
+  dragMoved = 0;
+  lastPointer = { x:ev.clientX, y:ev.clientY };
+  canvas.classList.add("dragging");
+  canvas.setPointerCapture(ev.pointerId);
+});
+canvas.addEventListener("pointermove", (ev) => {
+  pointer.x = ev.clientX;
+  pointer.y = ev.clientY;
+  pointer.inside = true;
+  if (dragging) {
+    const dx = ev.clientX - lastPointer.x;
+    const dy = ev.clientY - lastPointer.y;
+    dragMoved += Math.abs(dx)+Math.abs(dy);
+    camera.x -= dx / camera.zoom;
+    camera.y -= dy / camera.zoom;
+    lastPointer = { x:ev.clientX, y:ev.clientY };
+    drawMinimap();
+  } else {
+    const world = screenToWorld(ev.clientX, ev.clientY);
+    updateHud(world.x, world.y);
+  }
+});
+canvas.addEventListener("pointerup", (ev) => {
+  dragging = false;
+  canvas.classList.remove("dragging");
+  try { canvas.releasePointerCapture(ev.pointerId); } catch (e) {}
+});
+canvas.addEventListener("pointerleave", () => {
+  pointer.inside = false;
+  dragging = false;
+  canvas.classList.remove("dragging");
+});
+canvas.addEventListener("wheel", (ev) => {
+  ev.preventDefault();
+  const mx = ev.clientX, my = ev.clientY;
+  const before = screenToWorld(mx,my);
+  const factor = ev.deltaY < 0 ? 1.12 : 1/1.12;
+  camera.zoom = clamp(camera.zoom*factor, fitZoom*0.72, fitZoom*6.5);
+  const after = screenToWorld(mx,my);
+  camera.x += before.x - after.x;
+  camera.y += before.y - after.y;
+  drawMinimap();
+}, { passive:false });
+canvas.addEventListener("dblclick", () => {
+  camera.zoom = fitZoom;
+  camera.x = W/2;
+  camera.y = H/2;
+  drawMinimap();
+});
+window.addEventListener("resize", () => { resize(); });
+
+resize();
+camera.zoom = Math.min(viewW/W, viewH/H) * 1.16;
+camera.x = W/2;
+camera.y = H/2;
+resize();
+requestAnimationFrame(render);
+
+if (!shownToast) {
+  shownToast = true;
+  setTimeout(() => toast.classList.add("show"), 700);
+  setTimeout(() => toast.classList.remove("show"), 5200);
+}
+</script>
+</body>
+</html>

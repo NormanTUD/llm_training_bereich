@@ -89,20 +89,13 @@ class AppHandler(BaseHTTPRequestHandler):
                 self._serve_static("index.html")
                 return
             if path == "/explainer":
-                target = ROOT / "explainer.html"
-                if target.exists():
-                    data = target.read_bytes()
-                    self.send_response(HTTPStatus.OK)
-                    self.send_header("Content-Type", "text/html; charset=utf-8")
-                    self.send_header("Content-Length", str(len(data)))
-                    self.send_header("Cache-Control", "no-store")
-                    self.end_headers()
-                    self.wfile.write(data)
-                else:
-                    self._send_error_json(
-                        "explainer.html fehlt. Erzeuge ihn mit: python3 make_explainer.py",
-                        status=404,
-                    )
+                self._serve_root_html("explainer.html")
+                return
+            if path in {"/voronoi-everywhere", "/voronoi_everywhere.html"}:
+                self._serve_root_html("voronoi_everywhere.html")
+                return
+            if path in {"/gta-map", "/gta_map_demo.html"}:
+                self._serve_root_html("gta_map_demo.html")
                 return
             if path.startswith("/static/"):
                 self._serve_static(path[len("/static/") :])
@@ -331,6 +324,24 @@ class AppHandler(BaseHTTPRequestHandler):
             self._send_error_json(traceback.format_exc(), status=500)
 
     # --------------------------------------------------------------- static
+    def _serve_root_html(self, filename: str) -> None:
+        target = (ROOT / filename).resolve()
+        try:
+            target.relative_to(ROOT.resolve())
+        except ValueError:
+            self._send_error_json("Forbidden", status=403)
+            return
+        if not target.exists() or not target.is_file():
+            self._send_error_json(f"{filename} fehlt.", status=404)
+            return
+        data = target.read_bytes()
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
     def _serve_static(self, relative: str) -> None:
         relative = urllib.parse.unquote(relative)
         target = (STATIC_DIR / relative).resolve()

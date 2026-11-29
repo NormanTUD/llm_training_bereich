@@ -1399,74 +1399,231 @@ function attachInteraction(scene) {
   };
 }
 
-const scenes = [];
-const canvases = [...document.querySelectorAll("canvas.viz")];
-canvasEls: {
-  canvases.forEach((canvas) => {
-    const id = canvas.dataset.scene;
-    const domain = DOMAINS.find((d) => d.id === id);
-    if (!domain) continue;
-    const scene = buildScene(canvas, domain.visual);
-    scene.domain = domain;
-    scenes.push(scene);
+const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+const cards = [...document.querySelectorAll(".gallery .card")];
+const scenes = cards.map((card) => {
+  const canvas = card.querySelector("canvas.viz");
+  const id = canvas?.dataset.scene;
+  const domain = DOMAINS.find((d) => d.id === id);
+  return { card, canvas, cfg: domain.visual, domain, scene: null };
+});
+
+let current = 0;
+let autoTour = false;
+let tourTimer = null;
+
+const presCounter = document.getElementById("presCounter");
+const presDots = document.getElementById("presDots");
+const presMode = document.getElementById("presMode");
+const presAuto = document.getElementById("presAuto");
+const presProgress = document.getElementById("presProgress");
+
+scenes.forEach((item, i) => {
+  const dot = document.createElement("button");
+  dot.type = "button";
+  dot.className = "pres-dot";
+  dot.title = `${item.domain.number} · ${item.domain.title}`;
+  dot.setAttribute("aria-label", item.domain.title);
+  dot.addEventListener("click", () => {
+    stopAutoTour();
+    showSlide(i);
+  });
+  presDots.appendChild(dot);
+});
+
+function setAutoMode(on) {
+  presMode.textContent = on ? "AUTO-DEMO" : "MANUELL";
+  presMode.classList.toggle("manual", !on);
+  presAuto.textContent = on ? "AUTO" : "MANUELL";
+}
+
+function stopAutoTour() {
+  autoTour = false;
+  clearTimeout(tourTimer);
+  tourTimer = null;
+  const item = scenes[current];
+  if (item?.scene) {
+    item.scene.auto = null;
+    item.scene.autoPointer = null;
+  }
+  presProgress.style.width = "0%";
+  setAutoMode(false);
+}
+
+function autoPoint(t) {
+  const a = t * Math.PI * 2.18 - Math.PI * 0.35;
+  const x = 0.5 + Math.cos(a * 0.92) * 0.32 + Math.sin(a * 2.1) * 0.025;
+  const y = 0.5 + Math.sin(a * 1.07 + 0.5) * 0.27;
+  return { x: clamp(x, 0.06, 0.94), y: clamp(y, 0.08, 0.92) };
+}
+
+function startAuto(scene) {
+  if (!scene) return;
+  if (reduced) {
+    scene.revealCells = 1;
+    scene.revealOverlay = 1;
+    scene.auto = null;
+    scene.autoPointer = null;
+    setAutoMode(false);
+    return;
+  }
+  clearTimeout(tourTimer);
+  tourTimer = null;
+  scene.auto = { start: performance.now(), duration: 7600 };
+  scene.revealCells = 0;
+  scene.revealOverlay = 0;
+  scene.pointer = null;
+  scene.autoPointer = autoPoint(0);
+  presProgress.style.width = "0%";
+  setAutoMode(true);
+}
+
+function buildActiveScene() {
+  const item = scenes[current];
+  if (!item) return null;
+  if (!item.scene) {
+    item.scene = buildScene(item.canvas, item.cfg);
+    item.scene.domain = item.domain;
+    item.scene.card = item.card;
+    attachInteraction(item.scene);
+  }
+  item.scene.visible = true;
+  return item.scene;
+}
+
+function showSlide(index, auto = true) {
+  clearTimeout(tourTimer);
+  tourTimer = null;
+  current = (index + scenes.length) % scenes.length;
+  cards.forEach((card, i) => card.classList.toggle("active", i === current));
+  scenes.forEach((item, i) => {
+    if (item.scene) item.scene.visible = i === current;
+  });
+  presCounter.textContent = `${String(current + 1).padStart(2, "0")} / ${String(scenes.length).padStart(2, "0")}`;
+  [...presDots.children].forEach((dot, i) => dot.classList.toggle("active", i === current));
+  presProgress.style.width = "0%";
+
+  const item = scenes[current];
+  requestAnimationFrame(() => {
+    item.scene = buildScene(item.canvas, item.cfg);
+    item.scene.domain = item.domain;
+    item.scene.card = item.card;
+    item.scene.visible = true;
+    attachInteraction(item.scene);
+    if (auto && !reduced) startAuto(item.scene);
+    else {
+      item.scene.revealCells = 1;
+      item.scene.revealOverlay = 1;
+      setAutoMode(false);
+    }
+    drawScene(item.scene, performance.now() / 1000);
   });
 }
 
-const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-const io = new IntersectionObserver((entries) => {
-  entries.forEach((entry) => {
-    const scene = scenes.find((s) => s.canvas === entry.target);
-    if (scene) scene.visible = entry.isIntersecting;
-    const card = entry.target.closest(".card");
-    if (card && entry.isIntersecting) card.classList.add("in");
-  });
-}, { threshold: 0.08, rootMargin: "80px 0px" });
+function resetScene() {
+  const item = scenes[current];
+  if (!item?.scene) return;
+  const scene = item.scene;
+  scene.seeds = scene.seeds.map((seed, i) => ({
+    ...seed,
+    x: scene.originalSeeds[i].x,
+    y: scene.originalSeeds[i].y,
+  }));
+  refreshField(scene);
+  startAuto(scene);
+}
 
-scenes.forEach((scene) => {
-  io.observe(scene.canvas);
-  attachInteraction(scene);
-  if (reduced) {
-    drawScene(scene, 0);
-    scene.canvas.closest(".card")?.classList.add("in");
-  } else {
-    drawScene(scene, 0);
-  }
-});
-
-let raf = 0;
 let lastTick = 0;
 function loop(ts) {
-  raf = requestAnimationFrame(loop);
+  requestAnimationFrame(loop);
   if (reduced) return;
   if (ts - lastTick < 33) return;
   lastTick = ts;
-  const time = ts / 1000;
-  scenes.forEach((scene) => {
-    if (scene.visible) drawScene(scene, time);
-  });
+  const item = scenes[current];
+  const scene = item?.scene;
+  if (!scene) return;
+  if (scene.auto) {
+    const t = clamp((ts - scene.auto.start) / scene.auto.duration, 0, 1);
+    scene.revealCells = clamp((t - 0.06) / 0.30, 0, 1);
+    scene.revealOverlay = clamp((t - 0.28) / 0.28, 0, 1);
+    scene.autoPointer = autoPoint(t);
+    presProgress.style.width = `${t * 100}%`;
+    if (t >= 1) {
+      scene.auto = null;
+      scene.autoPointer = null;
+      scene.revealCells = 1;
+      scene.revealOverlay = 1;
+      presProgress.style.width = "0%";
+      setAutoMode(false);
+      if (autoTour) {
+        tourTimer = setTimeout(() => showSlide(current + 1, true), 1150);
+      }
+    }
+  }
+  drawScene(scene, ts / 1000);
 }
-if (!reduced) raf = requestAnimationFrame(loop);
+if (!reduced) requestAnimationFrame(loop);
+
+window.addEventListener("keydown", (ev) => {
+  const key = ev.key;
+  if (key === "ArrowRight" || key === "ArrowDown" || key === "PageDown") {
+    ev.preventDefault();
+    stopAutoTour();
+    showSlide(current + 1);
+  } else if (key === "ArrowLeft" || key === "ArrowUp" || key === "PageUp") {
+    ev.preventDefault();
+    stopAutoTour();
+    showSlide(current - 1);
+  } else if (key === "Home") {
+    ev.preventDefault();
+    stopAutoTour();
+    showSlide(0);
+  } else if (key === "End") {
+    ev.preventDefault();
+    stopAutoTour();
+    showSlide(scenes.length - 1);
+  } else if (key === " ") {
+    ev.preventDefault();
+    autoTour = !autoTour;
+    if (autoTour) {
+      startAuto(buildActiveScene());
+    } else {
+      stopAutoTour();
+    }
+  } else if (key === "r" || key === "R") {
+    ev.preventDefault();
+    resetScene();
+  } else if (key === "Escape") {
+    stopAutoTour();
+  }
+});
 
 let resizeTimer = 0;
 window.addEventListener("resize", () => {
   clearTimeout(resizeTimer);
   resizeTimer = setTimeout(() => {
-    scenes.forEach((scene) => {
-      const rebuilt = buildScene(scene.canvas, scene.cfg);
-      Object.assign(scene, rebuilt, { visible: scene.visible, domain: scene.domain });
-      attachInteraction(scene);
-      drawScene(scene, 0);
-    });
+    const item = scenes[current];
+    if (!item?.scene) return;
+    const auto = item.scene.auto;
+    const t = auto ? clamp((performance.now() - auto.start) / auto.duration, 0, 1) : 1;
+    const seedOverride = item.scene.seeds.map((s) => ({ ...s }));
+    item.scene = buildScene(item.canvas, item.cfg, seedOverride);
+    item.scene.domain = item.domain;
+    item.scene.card = item.card;
+    item.scene.visible = true;
+    attachInteraction(item.scene);
+    if (auto) {
+      item.scene.auto = { start: performance.now() - t * 7600, duration: 7600 };
+      item.scene.revealCells = clamp((t - 0.06) / 0.30, 0, 1);
+      item.scene.revealOverlay = clamp((t - 0.28) / 0.28, 0, 1);
+      item.scene.autoPointer = autoPoint(t);
+    }
+    drawScene(item.scene, performance.now() / 1000);
   }, 180);
 });
 
-const progress = document.getElementById("progress");
-function onScroll() {
-  const max = document.documentElement.scrollHeight - window.innerHeight;
-  progress.style.width = `${max > 0 ? clamp((window.scrollY / max) * 100, 0, 100) : 0}%`;
-}
-window.addEventListener("scroll", onScroll, { passive: true });
-onScroll();
+document.body.classList.add("presentation");
+showSlide(0, true);
 </script>
 </body>
 </html>

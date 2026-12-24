@@ -407,6 +407,7 @@ def train_model(
     start_step = int(resume.get("step", 0)) if resume else 0
     if resume:
         model.load_state_dict(resume["model"])
+    model.to(device)
 
     optimizer = torch.optim.AdamW(
         model.parameters(),
@@ -418,6 +419,11 @@ def train_model(
         optimizer.load_state_dict(resume["optimizer"])
         for group in optimizer.param_groups:
             group["lr"] = float(resume.get("lr_current", learning_rate_base))
+        # Optimizer states loaded from CPU (autosave) must live on the model device.
+        for opt_state in optimizer.state.values():
+            for key, value in list(opt_state.items()):
+                if isinstance(value, torch.Tensor):
+                    opt_state[key] = value.to(device)
 
     use_example_batches = train_examples is not None
     epoch_sampler = bool(getattr(cfg, "epoch_sampler", True))
@@ -536,7 +542,6 @@ def train_model(
         except Exception:
             amp_dtype = torch.float16
     scaler = torch.amp.GradScaler("cuda", enabled=use_amp and amp_dtype == torch.float16)
-    model.to(device)
     model.train()
 
     history: List[Dict[str, Any]] = list(resume.get("history", []))
@@ -558,23 +563,44 @@ def train_model(
     min_improvement_rel = float(getattr(cfg, "min_improvement_rel", 0.001))
 
     if resume:
-        try:
-            gen_state = resume.get("gen_state")
-            if gen_state is not None:
-                gen.set_state(gen_state.cpu().to(torch.uint8))
-            torch_state = resume.get("torch_rng_state")
-            if torch_state is not None:
-                torch.set_rng_state(torch_state.cpu().to(torch.uint8))
-            numpy_state = resume.get("numpy_rng_state")
-            if numpy_state is not None:
+        def _byte_cpu(value: Any) -> Optional[torch.Tensor]:
+            if not isinstance(value, torch.Tensor):
+                return None
+            return value.detach().to(device="cpu", dtype=torch.uint8).contiguous()
+
+        gen_state = _byte_cpu(resume.get("gen_state"))
+        if gen_state is not None:
+            try:
+                gen.set_state(gen_state)
+            except Exception as exc:  # noqa: BLE001
+                _log(state, f"{log_label}: Generator-RNG konnte nicht geladen werden: {exc}")
+        torch_state = _byte_cpu(resume.get("torch_rng_state"))
+        if torch_state is not None:
+            try:
+                torch.set_rng_state(torch_state)
+            except Exception as exc:  # noqa: BLE001
+                _log(state, f"{log_label}: Torch-RNG konnte nicht geladen werden: {exc}")
+        numpy_state = resume.get("numpy_rng_state")
+        if numpy_state is not None:
+            try:
                 np.random.set_state(numpy_state)
-            python_state = resume.get("python_rng_state")
-            if python_state is not None:
+            except Exception as exc:  # noqa: BLE001
+                _log(state, f"{log_label}: NumPy-RNG konnte nicht geladen werden: {exc}")
+        python_state = resume.get("python_rng_state")
+        if python_state is not None:
+            try:
                 random.setstate(python_state)
-            if device.type == "cuda" and resume.get("cuda_rng_state"):
-                torch.cuda.set_rng_state_all(resume["cuda_rng_state"])
-        except Exception as exc:  # noqa: BLE001
-            _log(state, f"{log_label}: RNG-Zustand konnte nicht vollständig geladen werden: {exc}")
+            except Exception as exc:  # noqa: BLE001
+                _log(state, f"{log_label}: Python-RNG konnte nicht geladen werden: {exc}")
+        cuda_states = resume.get("cuda_rng_state")
+        if device.type == "cuda" and isinstance(cuda_states, (list, tuple)):
+            try:
+                cpu_states = [_byte_cpu(item) for item in cuda_states]
+                cpu_states = [item for item in cpu_states if item is not None]
+                if cpu_states:
+                    torch.cuda.set_rng_state_all(cpu_states)
+            except Exception as exc:  # noqa: BLE001
+                _log(state, f"{log_label}: CUDA-RNG konnte nicht geladen werden: {exc}")
         _log(
             state,
             f"{log_label}: Autosave wiederhergestellt (Step {start_step}/{steps_total}, "

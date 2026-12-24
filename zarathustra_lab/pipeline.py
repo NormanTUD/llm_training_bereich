@@ -975,7 +975,7 @@ class Runtime:
             raise RuntimeError(
                 f"Kein Autosave für {stage} gefunden ({path.name})."
             )
-        payload = torch.load(path, map_location=self.device, weights_only=False)
+        payload = torch.load(path, map_location="cpu", weights_only=False)
         if str(payload.get("stage", "")) != stage:
             raise RuntimeError("Autosave-Stage passt nicht.")
         if payload.get("config_fingerprint") != model_fp:

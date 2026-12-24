@@ -438,6 +438,7 @@ function initControls() {
   });
 
   $("btnGenerate").addEventListener("click", () => runGeneration(false));
+  if ($("btnAsk")) $("btnAsk").addEventListener("click", () => runAsk());
   if ($("btnUniverseBuild")) $("btnUniverseBuild").addEventListener("click", () => buildUniverse(true));
   if ($("btnUniverseReload")) $("btnUniverseReload").addEventListener("click", () => loadUniverse());
   ["universeBubbles", "universePaths", "universeLabels"].forEach((id) => {
@@ -4215,6 +4216,40 @@ function renderGenAllLayers() {
       <th>Voro exakt</th><th>r=d_nn/seed</th><th>Gap</th><th>Voro coarse</th><th>Seed</th>
     </tr></thead>
     <tbody>${rows}</tbody>`;
+}
+
+async function runAsk() {
+  const question = ($("qaQuestion").value || "").trim();
+  if (!question) {
+    $("qaAnswer").textContent = "Bitte eine Frage eingeben.";
+    return;
+  }
+  const btn = $("btnAsk");
+  const spinner = $("qaSpinner");
+  btn.disabled = true;
+  spinner.classList.remove("hidden");
+  $("qaAnswer").textContent = "läuft ...";
+  try {
+    const res = await api("/api/ask", {
+      method: "POST",
+      body: JSON.stringify({
+        question,
+        max_tokens: Math.max(1, Number($("qaMax").value) || 80),
+        temperature: Number($("qaTemp").value),
+        seed: Number($("qaSeed").value) || 42,
+      }),
+    });
+    $("qaAnswer").innerHTML =
+      `<div class="small muted">Frage</div><div class="mono">${escapeHtml(res.question || question)}</div>` +
+      `<div class="small muted" style="margin-top:8px">Antwort</div><div class="mono">${escapeHtml(res.answer || "–")}</div>`;
+  } catch (err) {
+    $("qaAnswer").textContent = String(err.message || err);
+    if (err.readiness) renderReadiness(err.readiness);
+    toast(`Frage fehlgeschlagen: ${err.message || err}`, "error");
+  } finally {
+    btn.disabled = false;
+    spinner.classList.add("hidden");
+  }
 }
 
 async function runGeneration(evaluateOnly, bodyOverride = null) {

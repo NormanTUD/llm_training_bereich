@@ -5,6 +5,7 @@ import copy
 import hashlib
 import math
 import re
+import shutil
 import threading
 import time
 import traceback
@@ -36,6 +37,12 @@ from .metrics import (
     load_metrics_index,
 )
 from .model import build_model, load_model, save_model
+from .qa import (
+    build_qa_sequences,
+    ensure_qa_dataset,
+    format_qa_prompt,
+    qa_fingerprint,
+)
 from .stats import (
     compute_stats,
     load_pca_coords,
@@ -317,6 +324,25 @@ class Runtime:
                 "Das Modell ist noch nicht geladen. Bitte warten, bis das Training "
                 "einen Checkpoint geschrieben hat."
             )
+
+    def ensure_model_loaded(self) -> None:
+        """Load tokenizer and checkpoint for direct questions without full artifacts."""
+        cfg = self.config
+        with self.lock:
+            if self.tokenizer is None:
+                self.tokenizer = load_tokenizer(cfg)
+            if self.model is None:
+                model, payload = load_best_model(cfg, self.device)
+                model.set_mlp_mode(cfg.activations.mlp_mode)
+                with self.model_lock:
+                    self.model = model
+                    self.model_ready = True
+                    if payload.get("step") is not None:
+                        self.model_step = int(payload["step"])
+                    self.model_val_loss = payload.get("val_loss")
+                    self.model_source = "model_best.pt"
+            with self.model_lock:
+                self.model_ready = True
 
     def specs(self) -> List[Dict[str, Any]]:
         return list(self.activation_index.get("specs", []))
@@ -930,6 +956,10 @@ class Runtime:
             )
             self.token_data = token_data
 
+            if cfg.train.qa_enabled:
+                ensure_qa_dataset(cfg, dataset["paragraphs"], log=self.state.log)
+            qa_fp = qa_fingerprint(cfg)
+
             model_fp = cfg.model_fingerprint()
             model_meta = read_json(self.run_dir / "model_meta.json", default={})
             need_train = (
@@ -937,12 +967,14 @@ class Runtime:
                 or not model_meta
                 or model_meta.get("fingerprint") != model_fp
                 or not (self.run_dir / "model_best.pt").exists()
+                or (cfg.train.qa_enabled and model_meta.get("qa_fingerprint") != qa_fp)
             )
             if need_train:
-                self.state.set_stage("training", "Training ...", 0.0)
+                self.state.set_stage("training", "Stufe 1: Training auf dem Text ...", 0.0)
+                self.state.log("Training Stufe 1: trainiere auf dem Zarathustra-Text selbst ...")
                 set_seed(cfg.train.seed)
                 model = build_model(cfg.model, tokenizer.get_vocab_size())
-                summary = train_model(
+                stage1_summary = train_model(
                     cfg,
                     model,
                     token_data["train_ids"],
@@ -951,14 +983,63 @@ class Runtime:
                     state=self.state,
                     on_checkpoint=self._on_checkpoint,
                     stop_event=self.stop_event,
+                    log_label="Training Stufe 1 (Text)",
+                    extra_summary={"stage": 1},
                 )
+                for src_name, dst_name in (
+                    ("model_best.pt", "model_stage1_best.pt"),
+                    ("model_last.pt", "model_stage1_last.pt"),
+                ):
+                    src = self.run_dir / src_name
+                    if src.exists():
+                        shutil.copy2(src, self.run_dir / dst_name)
+
+                qa_summary = None
+                qa_data = None
+                if cfg.train.qa_enabled and not self.stop_event.is_set():
+                    self.state.set_stage(
+                        "training", "Stufe 2: Training auf Fragen und Antworten ...", 0.0
+                    )
+                    self.state.log(
+                        "Training Stufe 2: trainiere auf menschlichen Fragen und Antworten ..."
+                    )
+                    qa_data = build_qa_sequences(cfg, tokenizer, log=self.state.log)
+                    qa_steps = int(cfg.train.qa_max_steps)
+                    qa_summary = train_model(
+                        cfg,
+                        model,
+                        qa_data["train_ids"],
+                        qa_data["val_ids"],
+                        self.device,
+                        state=self.state,
+                        on_checkpoint=self._on_checkpoint,
+                        stop_event=self.stop_event,
+                        max_steps=qa_steps,
+                        learning_rate=cfg.train.qa_learning_rate,
+                        batch_size=cfg.train.batch_size,
+                        warmup_steps=min(cfg.train.warmup_steps, max(1, qa_steps // 10)),
+                        eval_interval=min(cfg.train.eval_interval, max(1, qa_steps // 5)),
+                        summary_name="qa_training_history.json",
+                        log_label="Training Stufe 2 (Q&A)",
+                        extra_summary={"stage": 2},
+                    )
+                    for src_name, dst_name in (
+                        ("model_best.pt", "model_stage2_best.pt"),
+                        ("model_last.pt", "model_stage2_last.pt"),
+                    ):
+                        src = self.run_dir / src_name
+                        if src.exists():
+                            shutil.copy2(src, self.run_dir / dst_name)
                 write_json(
                     self.run_dir / "model_meta.json",
                     {
                         "fingerprint": model_fp,
+                        "qa_fingerprint": qa_fp,
                         "model_config": cfg.model.__dict__,
                         "vocab_size": tokenizer.get_vocab_size(),
-                        "training": summary,
+                        "training": stage1_summary,
+                        "qa_training": qa_summary,
+                        "qa": qa_data["meta"] if qa_data is not None else None,
                     },
                 )
             else:
@@ -4223,3 +4304,34 @@ class Runtime:
                 "aggregate": cfg.metrics.aggregate,
             },
         }
+
+
+    def ask(
+        self,
+        question: str,
+        max_tokens: int = 80,
+        temperature: float = 0.2,
+        top_k: int = 40,
+        seed: int = 42,
+    ) -> Dict[str, Any]:
+        question = (question or "").strip()
+        if not question:
+            raise ValueError("Frage darf nicht leer sein.")
+        self.ensure_model_loaded()
+        prompt = format_qa_prompt(question)
+        result = self.generate(
+            prompt,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            top_k=top_k,
+            seed=seed,
+            evaluate_only=False,
+            use_training_context=False,
+        )
+        answer = (result.get("generated_text") or "").strip()
+        if "\nFrage:" in answer:
+            answer = answer.split("\nFrage:", 1)[0].strip()
+        result["question"] = question
+        result["answer"] = answer
+        result["qa_prompt"] = prompt
+        return result

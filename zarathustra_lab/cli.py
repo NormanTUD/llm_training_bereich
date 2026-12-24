@@ -35,7 +35,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-chars", type=int, default=None, help="Text auf N Zeichen begrenzen (0=alles)")
     p.add_argument("--val-fraction", type=float, default=None, help="Validierungsanteil, z.B. 0.08")
     p.add_argument("--split-mode", choices=["contiguous", "random", "none"], default=None)
-    p.add_argument("--steps", type=int, default=None, help="Trainingsschritte")
+    p.add_argument("--steps", type=int, default=None, help="Trainingsschritte Stufe 1 (Text)")
+    p.add_argument("--qa-steps", type=int, default=None, help="Trainingsschritte Stufe 2 (Fragen/Antworten)")
+    p.add_argument("--ask", nargs="?", const="__interactive__", default=None, help="Frage an das trainierte Modell stellen (ohne Text: interaktiv)")
+    p.add_argument("--ask-max-tokens", type=int, default=80, help="Maximale Antwort-Tokens bei --ask")
+    p.add_argument("--ask-temperature", type=float, default=0.2, help="Temperatur bei --ask")
     p.add_argument("--batch-size", type=int, default=None, help="Trainings-Batchsize")
     p.add_argument("--device", choices=["auto", "cpu", "cuda", "mps"], default=None)
     p.add_argument("--context-length", type=int, default=None)
@@ -69,6 +73,8 @@ def apply_args(config: Config, args: argparse.Namespace) -> Config:
         config.data.split_mode = args.split_mode
     if args.steps is not None:
         config.train.max_steps = args.steps
+    if args.qa_steps is not None:
+        config.train.qa_max_steps = args.qa_steps
     if args.batch_size is not None:
         config.train.batch_size = args.batch_size
     if args.device is not None:
@@ -137,6 +143,41 @@ def main(argv: list[str] | None = None) -> int:
         "\n",
         flush=True,
     )
+
+    if args.ask is not None:
+        try:
+            runtime.ensure_model_loaded()
+
+            def _ask_one(question: str) -> None:
+                res = runtime.ask(
+                    question,
+                    max_tokens=args.ask_max_tokens,
+                    temperature=args.ask_temperature,
+                )
+                print(f"\nFrage: {res['question']}\nAntwort: {res['answer']}\n", flush=True)
+
+            if args.ask == "__interactive__":
+                print("Fragen an das Modell (exit/quit beendet):", flush=True)
+                while True:
+                    try:
+                        question = input("Frage> ").strip()
+                    except (EOFError, KeyboardInterrupt):
+                        print()
+                        break
+                    if not question:
+                        continue
+                    if question.lower() in {"exit", "quit", "q"}:
+                        break
+                    try:
+                        _ask_one(question)
+                    except Exception as exc:  # noqa: BLE001
+                        print(f"Fehler: {exc}", file=sys.stderr, flush=True)
+            else:
+                _ask_one(str(args.ask))
+            return 0
+        except Exception as exc:  # noqa: BLE001
+            print(f"[zarathustra] Frage fehlgeschlagen: {exc}", file=sys.stderr)
+            return 1
 
     started_training = False
     if args.no_train:

@@ -26,6 +26,7 @@ class DataConfig:
     run_dir: str = "runs/default"
     text_path: str = "data/zarathustra.txt"
     raw_path: str = "data/zarathustra_raw.txt"
+    qa_path: str = "data/qa.jsonl"
     urls: List[str] = field(default_factory=lambda: list(GUTENBERG_URLS))
     download: bool = True
     val_fraction: float = 0.08
@@ -63,6 +64,10 @@ class TrainConfig:
     device: str = "auto"  # auto | cpu | cuda | mps
     batch_size: int = 32
     max_steps: int = 3000
+    qa_enabled: bool = True
+    qa_max_steps: int = 1500
+    qa_learning_rate: float = 2e-4
+    qa_val_fraction: float = 0.1
     eval_interval: int = 100
     eval_batches: int = 10
     learning_rate: float = 3e-4
@@ -308,6 +313,12 @@ class Config:
             raise ValueError("train.device muss auto, cpu, cuda oder mps sein.")
         if tr.batch_size < 1 or tr.max_steps < 1:
             raise ValueError("train.batch_size und train.max_steps muessen >= 1 sein.")
+        if tr.qa_max_steps < 1:
+            raise ValueError("train.qa_max_steps muss >= 1 sein.")
+        if tr.qa_learning_rate <= 0:
+            raise ValueError("train.qa_learning_rate muss > 0 sein.")
+        if not (0.0 <= tr.qa_val_fraction < 1.0):
+            raise ValueError("train.qa_val_fraction muss in [0, 1) liegen.")
         if tr.eval_interval < 1 or tr.eval_batches < 1:
             raise ValueError("train.eval_interval und eval_batches muessen >= 1 sein.")
         if tr.num_threads < 1:
@@ -424,6 +435,7 @@ class Config:
         self.model.d_ff = 128
         self.train.batch_size = min(self.train.batch_size, 16)
         self.train.max_steps = min(self.train.max_steps, 80)
+        self.train.qa_max_steps = min(self.train.qa_max_steps, 60)
         self.train.eval_interval = min(self.train.eval_interval, 40)
         self.train.eval_batches = min(self.train.eval_batches, 5)
         self.train.patience = min(self.train.patience, 2)

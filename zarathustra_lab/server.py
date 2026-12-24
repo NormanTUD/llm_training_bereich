@@ -308,6 +308,17 @@ class AppHandler(BaseHTTPRequestHandler):
                 )
                 self._send_json(result)
                 return
+            if path == "/api/ask":
+                question = str(body.get("question", body.get("frage", "")))
+                result = self.runtime.ask(
+                    question,
+                    max_tokens=int(body.get("max_tokens", 80)),
+                    temperature=float(body.get("temperature", 0.2)),
+                    top_k=int(body.get("top_k", 40)),
+                    seed=int(body.get("seed", 42)),
+                )
+                self._send_json(result)
+                return
             if path == "/api/shutdown":
                 self._send_json({"ok": True})
                 threading.Thread(target=self.server.shutdown, daemon=True).start()
@@ -395,13 +406,23 @@ class AppHandler(BaseHTTPRequestHandler):
 
     def _training_payload(self) -> Dict[str, Any]:
         run_dir = self.runtime.run_dir
+        names = [
+            "model_best.pt",
+            "model_last.pt",
+            "model_stage1_best.pt",
+            "model_stage1_last.pt",
+            "model_stage2_best.pt",
+            "model_stage2_last.pt",
+        ]
         return {
             "history": read_json(run_dir / "training_history.json", default={}),
+            "qa_history": read_json(run_dir / "qa_training_history.json", default={}),
+            "qa": read_json(run_dir / "qa_meta.json", default={}),
             "model_meta": read_json(run_dir / "model_meta.json", default={}),
             "checkpoints": [
-                {"name": p.name, "size": p.stat().st_size}
-                for p in [run_dir / "model_best.pt", run_dir / "model_last.pt"]
-                if p.exists()
+                {"name": name, "size": (run_dir / name).stat().st_size}
+                for name in names
+                if (run_dir / name).exists()
             ],
         }
 

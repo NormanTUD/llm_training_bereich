@@ -13,6 +13,11 @@ einfach mit `python3` ausführen kannst.
 ## Was das Tool kann
 
 - Mini-GPT mit wenigen Layern, Byte-Level-BPE und kleinem Vokabular.
+- **Zweistufiges Training:**
+  1. Stufe 1 lernt auf dem Zarathustra-Text selbst (Next-Token).
+  2. Stufe 2 trainiert auf 1000 Fragen & Antworten, die aus zufälligen
+     Absätzen des Textes erzeugt werden. Danach antwortet das Modell auf
+     Fragen im Format `Frage: …` / `Antwort: …`.
 - Trainingsdaten: Zarathustra von Project Gutenberg (mit Spiegeln und lokalem
   Fallback), inklusive bereinigter Text, Paragraph-Split und Holdout.
 - Aktivierungen pro Layer:
@@ -160,6 +165,41 @@ Neu trainieren:
 python3 zarathustra.py --retrain
 ```
 
+## Fragen an das Modell (Stufe 2)
+
+Der QA-Datensatz liegt unter `data/qa.jsonl` und enthält 1000 eindeutige
+Frage/Antwort-Paare aus über 800 zufällig gewählten Absätzen. Er wird beim ersten
+Lauf automatisch erzeugt, falls er fehlt. Manuell neu erzeugen:
+
+```bash
+python3 generate_qa.py --count 1000 --seed 42
+```
+
+Die Fragen werden aus verschiedenen Blickwinkeln an zufällige Absätze gestellt:
+zu Schlüsselbegriffen, Satzergänzungen, wörtlichen Textstellen, vorherigen und
+nächsten Sätzen sowie Absatzanfang und -ende. Die Antworten sind kurze,
+belegte Sätze aus dem Quellabsatz. Im Training sieht das Modell jedes Paar als:
+
+```text
+Frage: <Frage>
+Antwort: <Antwort>
+```
+
+Fragen stellen:
+
+```bash
+python3 zarathustra.py --ask "Was sagt der Text über Zarathustra?"
+python3 zarathustra.py --ask          # interaktiv
+```
+
+In der GUI gibt es dafür im Generator-Tab den Kasten **„Frage an das Modell
+(Stufe 2)“**; per HTTP ist es `POST /api/ask` mit `{"question": "..."}`.
+
+Die beiden Stufen speichern ihre Checkpoints getrennt als
+`model_stage1_best.pt` / `model_stage2_best.pt`; das aktive Modell
+(`model_best.pt` bzw. `model_last.pt`) ist am Ende Stufe 2. Die QA-Historie
+steht in `qa_training_history.json`.
+
 ## Voraussetzungen
 
 - Python 3.11 oder 3.12 (das Bootstrap nutzt `uv` mit Python 3.12)
@@ -230,8 +270,9 @@ Die Pipeline hat diese Stages:
 1. **Daten**: Download, Gutenberg-Header entfernen, Paragraphen splitten,
    Train/Val aufteilen.
 2. **Tokenizer**: Byte-Level-BPE, trainiert auf den Train-Paragraphen.
-3. **Training**: Mini-GPT mit Next-Token-Cross-Entropy, AdamW, Cosine-Schedule,
-   Early Stopping und Best-Checkpoint.
+3. **Training**: zweistufig — Stufe 1 auf dem Text, Stufe 2 auf 1000
+   Fragen/Antworten; jeweils Next-Token-Cross-Entropy, AdamW,
+   Cosine-Schedule, Early Stopping und Best-Checkpoint.
 4. **Aktivierungen**: Fensterweise Extraktion pro Layer und Space, als
    `float16`-Memmap gespeichert.
 5. **Statistik**: per-Dimension min/max/mean/std/Quantile, PCA, globale
@@ -853,7 +894,12 @@ Wichtige Felder:
 | `data.min_context_chars` / `min_context_tokens` | Mindestlänge für Kontext-Match |
 | `model.context_length` | Kontextfenster |
 | `model.n_layers`, `model.d_model` | Modellgröße |
-| `train.max_steps` | Trainingsschritte |
+| `train.max_steps` | Trainingsschritte Stufe 1 (Text) |
+| `train.qa_enabled` | Stufe 2 (Fragen/Antworten) aktivieren |
+| `train.qa_max_steps` | Trainingsschritte Stufe 2 (Q&A) |
+| `train.qa_learning_rate` | Lernrate Stufe 2 |
+| `train.qa_val_fraction` | Validierungsanteil der QA-Paare |
+| `data.qa_path` | Pfad zum QA-Datensatz (`data/qa.jsonl`) |
 | `train.batch_size` | Batchsize |
 | `train.device` | `auto`, `cpu`, `cuda`, `mps` |
 | `activations.spaces` | zu extrahierende Spaces |
@@ -907,10 +953,18 @@ runs/default/
   train_ids.npy
   val_ids.npy
   token_meta.json
+  qa_train_ids.npy
+  qa_val_ids.npy
+  qa_meta.json
   model_best.pt
   model_last.pt
+  model_stage1_best.pt
+  model_stage1_last.pt
+  model_stage2_best.pt
+  model_stage2_last.pt
   model_meta.json
   training_history.json
+  qa_training_history.json
   activations/
     index.json
     residual_L0.npy

@@ -619,6 +619,28 @@
 
   <!-- ============================================================ GENERATOR -->
   <section id="tab-generator" class="tab-panel">
+    <div class="card">
+      <div class="card-head">
+        <h2>Frage an das Modell (Stufe 2)</h2>
+        <span class="hint">Das Modell wurde zusätzlich auf 1000 Fragen &amp; Antworten zum Text trainiert.</span>
+      </div>
+      <textarea id="qaQuestion" class="prompt" spellcheck="false" placeholder="z. B. Was sagt der Text über Zarathustra?"></textarea>
+      <div class="controls">
+        <label>Max. Tokens <input id="qaMax" type="number" min="1" max="200" value="80"></label>
+        <label>Temperatur <input id="qaTemp" type="number" min="0" max="2" step="0.05" value="0.2"></label>
+        <label>Seed <input id="qaSeed" type="number" value="42"></label>
+      </div>
+      <div class="row gap">
+        <button id="btnAsk" class="btn primary">Antwort generieren</button>
+        <span id="qaSpinner" class="spinner hidden"></span>
+      </div>
+      <div id="qaAnswer" class="gen-output"></div>
+      <p class="hint">
+        Die Frage wird im Trainingsformat <code>Frage: … / Antwort:</code> an das Modell
+        übergeben. Zusätzlich geht es per CLI mit <code>--ask "…"</code>.
+      </p>
+    </div>
+
     <div class="grid two">
       <div class="card">
         <h2>Prompt</h2>

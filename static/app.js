@@ -1223,6 +1223,67 @@ function renderHomeStatus(st) {
     $("btnHomeStop").disabled = !st.running && !r.live_running;
     $("btnHomeStop").textContent = st.stop_requested ? "Stop angefordert ..." : "Stoppen";
   }
+  renderHomeLive(st);
+}
+
+function renderHomeLive(st) {
+  if (!st) return;
+  const hist = st.live_history || [];
+  const extra = st.extra || {};
+  const chart = $("homeLiveLossChart");
+  if (chart) {
+    const series = [];
+    if (hist.length) {
+      series.push({ name: "train", color: "#60a5fa", points: hist.map((e) => [e.step, e.train_loss]) });
+      const val = hist.filter((e) => e.val_loss != null).map((e) => [e.step, e.val_loss]);
+      if (val.length) series.push({ name: "val", color: "#fbbf24", points: val });
+    }
+    drawLineChart(chart, series, {
+      xLabel: "step",
+      yLabel: "loss",
+      empty: st.stage === "training" ? "Warte auf den ersten Loss ..." : "Noch kein Training.",
+    });
+  }
+  if ($("homeLiveStageHint")) $("homeLiveStageHint").textContent = st.message || "";
+  if ($("homeLiveMetrics")) {
+    const kv = [
+      ["Stage", st.stage],
+      ["Step", extra.step ?? "–"],
+      ["Train Loss", fmtNum(extra.train_loss, 4)],
+      ["Val Loss", fmtNum(extra.val_loss, 4)],
+      ["LR", extra.lr != null ? Number(extra.lr).toExponential(2) : "–"],
+      ["Laufzeit", fmtDuration(st.elapsed)],
+    ];
+    $("homeLiveMetrics").innerHTML = kv.map(([k, v]) => `<div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(String(v ?? "–"))}</div>`).join("");
+  }
+  const live = st.live || {};
+  const meta = live.meta || {};
+  const r = st.readiness || {};
+  const liveRunning = !!r.live_running;
+  if ($("homeLiveFeatureBadge")) {
+    const b = $("homeLiveFeatureBadge");
+    b.textContent = liveRunning ? "läuft" : live.ready ? "bereit" : "ausstehend";
+    b.className = "badge " + (liveRunning ? "warn" : live.ready ? "ok" : "muted");
+  }
+  if ($("homeLiveFeatureProgress")) {
+    $("homeLiveFeatureProgress").style.width = `${100 * (live.overall_progress || 0)}%`;
+  }
+  if ($("homeLiveFeatureStatus")) {
+    const kv = [
+      ["Status", liveRunning ? (live.ready ? "läuft (alte Scores sichtbar)" : "läuft") : live.ready ? "bereit" : "ausstehend"],
+      ["Stage", live.stage || "–"],
+      ["Meldung", live.message || "–"],
+      ["Checkpoint-Step", meta.checkpoint_step ?? st.model_step ?? "–"],
+      ["Tokens", meta.sample_tokens ?? "–"],
+      ["Modus", meta.full ? "alle Daten" : "Stichprobe"],
+    ];
+    $("homeLiveFeatureStatus").innerHTML = kv.map(([k, v]) => `<div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(String(v ?? "–"))}</div>`).join("");
+  }
+  if ($("homeLiveLog")) {
+    const lines = (st.logs || []).slice(-24);
+    $("homeLiveLog").textContent = lines.join("\n") || "Noch keine Logs.";
+    $("homeLiveLog").scrollTop = $("homeLiveLog").scrollHeight;
+  }
 }
 
 function renderStatus(st) {

@@ -109,6 +109,30 @@
       </div>
     </div>
 
+    <div class="grid two">
+      <div class="card">
+        <div class="card-head">
+          <h2>Live-Training</h2>
+          <span class="hint" id="homeLiveStageHint"></span>
+        </div>
+        <canvas id="homeLiveLossChart" class="chart"></canvas>
+        <div id="homeLiveMetrics" class="kv" style="margin-top:10px"></div>
+        <div class="formula-inline">
+          <div class="math" data-tex="\mathcal{L}_{\text{batch}} = -\frac{1}{T}\sum_{t=1}^{T}\log p_\theta(x_t\mid x_{&lt;t})"></div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <h2>Live-Aktivität</h2>
+          <span class="badge muted" id="homeLiveFeatureBadge">–</span>
+        </div>
+        <div class="progress"><div id="homeLiveFeatureProgress" class="progress-fill"></div></div>
+        <div id="homeLiveFeatureStatus" class="kv" style="margin-top:10px"></div>
+        <h3 style="margin-top:14px">Letzte Log-Zeilen</h3>
+        <pre id="homeLiveLog" class="log" style="max-height:180px"></pre>
+      </div>
+    </div>
+
     <div class="card">
       <div class="card-head">
         <h2>Frage an das Modell</h2>

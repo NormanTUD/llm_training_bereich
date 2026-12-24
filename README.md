@@ -735,9 +735,10 @@ des Trainingskontexts verwendet, nicht als Score. Details stehen in
 
 Die GUI hat eine feste **Sidebar links** mit allen Bereichen in Gruppen
 (Start, Training, Daten & Modell, Analyse, Doku). Beim Öffnen landet man auf
-der **Übersicht**: Status-Kacheln, Pipeline-Fortschritt, Schnellaktionen
-(Training starten, neu trainieren, vorhandenes laden, stoppen), eine direkte
-Frage-Box mit Beispielfragen sowie Kacheln zu jedem Bereich. Jeder Bereich ist
+der **Übersicht**: Status-Kacheln, Pipeline-Fortschritt, Live-Loss-Plot mit
+aktuellen Trainingswerten, Live-Feature-Space-Status, Log-Ausschnitt,
+Schnellaktionen (Training starten, neu trainieren, vorhandenes laden, stoppen),
+eine direkte Frage-Box mit Beispielfragen sowie Kacheln zu jedem Bereich. Jeder Bereich ist
 damit mit einem Klick erreichbar; auf kleinen Bildschirmen wird die Sidebar
 zur horizontalen Leiste.
 

@@ -70,9 +70,10 @@
     "grad_clip": 1.0,
     "patience": 5,
     "convergence_stop": true,
-    "convergence_patience": 3,
+    "convergence_patience": 4,
     "min_improvement_abs": 0.002,
     "min_improvement_rel": 0.001,
+    "resume_extra_steps_when_done": 500,
     "num_threads": 2,
     "log_interval": 20,
     "checkpoint_selection": "best",
@@ -184,5 +185,5 @@
     "open_browser": true,
     "auth_token": ""
   },
-  "_revision": 21
+  "_revision": 22
 }

@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Type, TypeVar, get_type_hints
 
 
-CONFIG_REVISION = 21
+CONFIG_REVISION = 22
 
 GUTENBERG_URLS = [
     "https://gutenberg.pglaf.org/7/2/0/7205/7205-0.txt",
@@ -98,7 +98,8 @@ class TrainConfig:
     epoch_sampler: bool = True
     patience: int = 5
     convergence_stop: bool = True
-    convergence_patience: int = 3
+    convergence_patience: int = 4
+    resume_extra_steps_when_done: int = 500
     min_improvement_abs: float = 0.002
     min_improvement_rel: float = 0.001
     num_threads: int = 2
@@ -399,6 +400,8 @@ class Config:
             raise ValueError("train.convergence_patience muss >= 1 sein.")
         if tr.min_improvement_abs < 0 or tr.min_improvement_rel < 0:
             raise ValueError("train.min_improvement_* muessen >= 0 sein.")
+        if tr.resume_extra_steps_when_done < 1:
+            raise ValueError("train.resume_extra_steps_when_done muss >= 1 sein.")
 
         allowed_spaces = {"residual", "attention", "mlp", "logits"}
         a.spaces = list(dict.fromkeys(a.spaces))

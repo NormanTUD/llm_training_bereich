@@ -919,7 +919,8 @@ class Runtime:
                 "warm_start": bool(warm_start),
                 "reset_optimizer": bool(reset_optimizer),
             }
-            self.state.live_history.clear()
+            if not resume:
+                self.state.live_history.clear()
             self.state.stage_status = {s: "pending" for s in STAGES}
             self.state.stage_progresses = {s: 0.0 for s in STAGES}
             self.pipeline_thread = threading.Thread(

@@ -374,6 +374,8 @@ def train_model(
     start_step_hint = int((resume_state or {}).get("step", 0))
     if start_step_hint > 0 and int(extra_steps or 0) > 0:
         steps_total = start_step_hint + int(extra_steps)
+    elif start_step_hint > 0 and start_step_hint >= steps_total:
+        steps_total = start_step_hint + max(1, int(getattr(cfg, "resume_extra_steps_when_done", 500)))
     learning_rate_base = float(cfg.learning_rate if learning_rate is None else learning_rate)
     auto_batch_used = batch_size is None and bool(getattr(cfg, "auto_batch_size", False))
     if batch_size is None:
@@ -574,7 +576,9 @@ def train_model(
     best_val = float(resume.get("best_val", float("inf")))
     best_step = int(resume.get("best_step", 0))
     best_train = float(resume.get("best_train", float("nan")))
-    stale = int(resume.get("stale", 0)) if not reset_optimizer else 0
+    best_train_eval = float(resume.get("best_train_eval", float("inf")))
+    # On explicit resume give convergence detection a fresh patience window.
+    stale = 0 if resume else int(resume.get("stale", 0))
     start_time = time.time()
     elapsed_base = float(resume.get("elapsed", 0.0))
     running_loss: List[float] = list(resume.get("running_loss", []))
@@ -712,6 +716,10 @@ def train_model(
             "history": history,
             "running_loss": running_loss[-2000:],
             "tokens_seen": int(tokens_seen),
+            "best_train_eval": best_train_eval,
+            "live_history": [
+                dict(item) for item in (getattr(state, "live_history", []) or [])
+            ] if state is not None and hasattr(state, "live_history") else [],
             "best_val": best_val,
             "best_step": best_step,
             "best_train": best_train,
@@ -856,6 +864,35 @@ def train_model(
             )
     except Exception as exc:  # noqa: BLE001
         _log(state, f"{log_label} [DEBUG]: Diagnoseausgabe teilweise fehlgeschlagen: {exc}")
+
+    if resume and state is not None and hasattr(state, "live_history"):
+        prev_live = resume.get("live_history")
+        if not prev_live:
+            prev_live = [
+                {
+                    "step": e.get("step"),
+                    "train_loss": e.get("train_loss"),
+                    "val_loss": e.get("val_loss"),
+                    "lr": e.get("lr"),
+                    "elapsed": e.get("elapsed"),
+                }
+                for e in history
+                if e.get("step") is not None and e.get("train_loss") is not None
+            ]
+        if prev_live:
+            try:
+                lock = getattr(state, "lock", None)
+                if lock is not None:
+                    with lock:
+                        state.live_history.clear()
+                        for item in prev_live:
+                            state.live_history.append(dict(item))
+                else:
+                    state.live_history.clear()
+                    for item in prev_live:
+                        state.live_history.append(dict(item))
+            except Exception:
+                pass
 
     tokens_seen = int(resume.get("tokens_seen", 0)) if resume else 0
     tokens_since_start = 0
@@ -1049,6 +1086,22 @@ def train_model(
                         stagnation_steps = 0
                         lr_cooldown = max(1, lr_patience // 2)
             train_avg = float(np.mean(running_loss[-eval_every :]))
+            if not math.isfinite(best_train_eval):
+                best_train_eval = train_avg
+                train_significant = True
+            else:
+                required_train = max(
+                    min_improvement_abs,
+                    min_improvement_rel * max(abs(best_train_eval), 1e-6),
+                )
+                train_improvement = best_train_eval - train_avg
+                if train_improvement > required_train:
+                    train_significant = True
+                    best_train_eval = train_avg
+                else:
+                    train_significant = False
+                    if train_avg < best_train_eval:
+                        best_train_eval = train_avg
             entry = {
                 "step": step,
                 "train_loss": train_avg,
@@ -1113,17 +1166,16 @@ def train_model(
                     min_improvement_rel * max(abs(previous_best), 1e-6),
                 )
                 improvement = previous_best - score
-                significant = improvement > required
+                val_significant = improvement > required
+                significant = bool(val_significant or train_significant)
                 if significant:
                     stale = 0
                     significant_improvements += 1
                     _log(
                         state,
-                        f"{log_label}: signifikante Verbesserung (Δ {improvement:.5f} > {required:.5f}).",
+                        f"{log_label}: signifikante Verbesserung "
+                        f"(val Δ {improvement:.5f}/{required:.5f}, train_sig={train_significant}).",
                     )
-                elif improved_strict and best_val == score:
-                    # slight improvement still updates the best checkpoint above, but does not reset patience
-                    stale += 1
                 else:
                     stale += 1
             else:

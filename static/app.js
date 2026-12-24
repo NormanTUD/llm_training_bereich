@@ -1338,8 +1338,8 @@ function resumeStageFromButton(stage) {
     toast("Kein Autosave für diese Stufe vorhanden.", "error");
     return;
   }
-  const done = info.completed || String(info.status || "") === "finished" || (info.step != null && info.max_steps != null && Number(info.step) >= Number(info.max_steps));
-  startResumeStage(stage, done ? 500 : 0);
+  const atHardCap = info.step != null && info.max_steps != null && Number(info.step) >= Number(info.max_steps);
+  startResumeStage(stage, atHardCap ? 500 : 0);
 }
 
 function resumeLatestTraining() {
@@ -1776,8 +1776,8 @@ function renderHomeStageCard(st, stageKey) {
   if (resumeBtn) {
     resumeBtn.disabled = running || !autoInfo;
     if (autoInfo) {
-      const done = autoInfo.completed || String(autoInfo.status || "") === "finished" || (autoInfo.step != null && autoInfo.max_steps != null && Number(autoInfo.step) >= Number(autoInfo.max_steps));
-      resumeBtn.textContent = done
+      const atHardCap = autoInfo.step != null && autoInfo.max_steps != null && Number(autoInfo.step) >= Number(autoInfo.max_steps);
+      resumeBtn.textContent = atHardCap
         ? `Weiter (+500, ab Step ${autoInfo.step ?? "?"})`
         : `Weiter trainieren (ab Step ${autoInfo.step ?? "?"})`;
       resumeBtn.title = `Autosave: Step ${autoInfo.step ?? "?"}/${autoInfo.max_steps ?? "?"} · ${autoInfo.status || "?"}`;

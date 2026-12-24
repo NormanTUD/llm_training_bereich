@@ -34,15 +34,16 @@
     "n_heads": 4,
     "d_model": 128,
     "d_ff": 512,
-    "dropout": 0.15,
+    "dropout": 0.2,
     "tie_weights": true,
-    "init_std": 0.02
+    "init_std": 0.02,
+    "label_smoothing": 0.05
   },
   "train": {
     "device": "auto",
     "batch_size": 24,
     "auto_batch_size": true,
-    "batch_size_max": 2048,
+    "batch_size_max": 4096,
     "batch_ram_fraction": 0.7,
     "max_steps": 3500,
     "qa_enabled": true,
@@ -62,7 +63,7 @@
     "lr_ema_alpha": 0.05,
     "val_lr_patience": 3,
     "val_lr_stagnation_threshold": 0.002,
-    "weight_decay": 0.03,
+    "weight_decay": 0.05,
     "warmup_steps": 100,
     "epoch_sampler": true,
     "grad_clip": 1.0,
@@ -75,7 +76,10 @@
     "autosave_keep": 3,
     "quick": false,
     "seed": 42,
-    "gpu_memory_fraction": 0.8
+    "gpu_memory_fraction": 0.8,
+    "auto_steps_from_batch": true,
+    "target_epochs_pretrain": 120.0,
+    "target_epochs_posttrain": 150.0
   },
   "activations": {
     "spaces": [
@@ -173,5 +177,5 @@
     "open_browser": true,
     "auth_token": ""
   },
-  "_revision": 15
+  "_revision": 17
 }

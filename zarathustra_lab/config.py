@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Type, TypeVar, get_type_hints
 
 
-CONFIG_REVISION = 15
+CONFIG_REVISION = 17
 
 GUTENBERG_URLS = [
     "https://gutenberg.pglaf.org/7/2/0/7205/7205-0.txt",
@@ -54,7 +54,8 @@ class ModelConfig:
     n_heads: int = 4
     d_model: int = 128
     d_ff: int = 512
-    dropout: float = 0.15
+    dropout: float = 0.20
+    label_smoothing: float = 0.05
     tie_weights: bool = True
     init_std: float = 0.02
 
@@ -64,9 +65,12 @@ class TrainConfig:
     device: str = "auto"  # auto | cpu | cuda | mps
     batch_size: int = 24
     auto_batch_size: bool = True
-    batch_size_max: int = 2048
+    batch_size_max: int = 4096
     batch_ram_fraction: float = 0.7
     gpu_memory_fraction: float = 0.8
+    auto_steps_from_batch: bool = True
+    target_epochs_pretrain: float = 120.0
+    target_epochs_posttrain: float = 150.0
     max_steps: int = 3500
     qa_enabled: bool = True
     qa_max_steps: int = 1500
@@ -85,7 +89,7 @@ class TrainConfig:
     lr_ema_alpha: float = 0.05
     val_lr_patience: int = 3
     val_lr_stagnation_threshold: float = 2e-3
-    weight_decay: float = 3e-2
+    weight_decay: float = 5e-2
     warmup_steps: int = 100
     grad_clip: float = 1.0
     epoch_sampler: bool = True
@@ -327,6 +331,8 @@ class Config:
             raise ValueError("model.d_ff muss >= d_model sein.")
         if not (0.0 <= m.dropout < 1.0):
             raise ValueError("model.dropout muss in [0, 1) liegen.")
+        if not (0.0 <= m.label_smoothing < 0.5):
+            raise ValueError("model.label_smoothing muss in [0, 0.5) liegen.")
 
         if tr.device not in {"auto", "cpu", "cuda", "mps"}:
             raise ValueError("train.device muss auto, cpu, cuda oder mps sein.")
@@ -338,6 +344,10 @@ class Config:
             raise ValueError("train.batch_ram_fraction muss in [0.05, 0.95] liegen.")
         if not (0.1 <= tr.gpu_memory_fraction <= 0.95):
             raise ValueError("train.gpu_memory_fraction muss in [0.1, 0.95] liegen.")
+        if tr.target_epochs_pretrain <= 0:
+            raise ValueError("train.target_epochs_pretrain muss > 0 sein.")
+        if tr.target_epochs_posttrain <= 0:
+            raise ValueError("train.target_epochs_posttrain muss > 0 sein.")
         if tr.qa_max_steps < 1:
             raise ValueError("train.qa_max_steps muss >= 1 sein.")
         if not (0.0 < tr.lr_min_factor <= 1.0):

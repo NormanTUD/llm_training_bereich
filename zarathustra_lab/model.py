@@ -163,6 +163,7 @@ class TinyGPT(nn.Module):
                 logits.reshape(-1, self.vocab_size),
                 targets.reshape(-1),
                 ignore_index=-100,
+                label_smoothing=float(getattr(self.cfg, "label_smoothing", 0.0)),
             )
 
         if return_activations:

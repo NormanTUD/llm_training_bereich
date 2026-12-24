@@ -358,10 +358,13 @@ def auto_batch_plan(config: Any) -> Dict[str, Any]:
     ctx = int(mcfg.context_length)
     layers = int(mcfg.n_layers)
     heads = int(mcfg.n_heads)
-    per_token_layer = (6 * d + 2 * ff + heads * ctx) * 4
+    # Flash/SDPA does not materialize full attention matrices; AMP stores
+    # activations in bf16/fp16. These factors match typical GPU usage much
+    # better than the old conservative FP32 estimate.
+    per_token_layer = (6 * d + 2 * ff) * 4
     base_activation = int(ctx * (layers * per_token_layer + vocab * 4 + 4 * d * 4))
     cpu_activation_per_sample = max(1, base_activation * 2)
-    gpu_activation_per_sample = max(1, int(base_activation * 1.25))
+    gpu_activation_per_sample = max(1, int(base_activation * 0.6))
 
     total = int(mem["ram_total_bytes"])
     available = int(mem["ram_available_bytes"])
@@ -383,7 +386,8 @@ def auto_batch_plan(config: Any) -> Dict[str, Any]:
         gpu_free = int(gpu.get("free_bytes", 0))
         # Target ~80% of currently free VRAM (and never more than total*fraction).
         usable_gpu = int(min(gpu_total, gpu_free) * gpu_fraction)
-        available_for_batch = max(0, usable_gpu - param_bytes)
+        gpu_context_overhead = int(0.5 * 1024 * 1024 * 1024)  # CUDA context/cudnn workspace
+        available_for_batch = max(0, usable_gpu - param_bytes - gpu_context_overhead)
         by_mem = int(available_for_batch // gpu_activation_per_sample)
         activation_per_sample = gpu_activation_per_sample
         usable_for_display = usable_gpu
@@ -443,7 +447,7 @@ def auto_batch_plan(config: Any) -> Dict[str, Any]:
         "by_ram_batch_size": int(by_ram),
         "by_memory_batch_size": int(by_mem),
         "limiting_factor": limiting,
-        "safety_factor": 1.25 if device_type == "cuda" else 2.0,
+        "safety_factor": 0.6 if device_type == "cuda" else 2.0,
     }
 
 def code_revision() -> str:

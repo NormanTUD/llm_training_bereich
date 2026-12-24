@@ -2422,16 +2422,43 @@ class Runtime:
         qa_steps_now = int(self.config.train.qa_max_steps)
         batch_now = int(batch_plan_now.get("batch_size", 1))
         tokens_per_step = batch_now * ctx_now
+        qa_meta_now = read_json(self.run_dir / "qa_meta.json", default={}) or {}
+        qa_train_examples = int(qa_meta_now.get("n_train", 0) or 0)
+        auto_steps_cfg = bool(getattr(self.config.train, "auto_steps_from_batch", True))
+        pre_steps_eff = steps_now
+        if auto_steps_cfg and n_train_tokens > 0:
+            pre_steps_eff = min(
+                steps_now,
+                max(1, int(math.ceil(
+                    float(getattr(self.config.train, "target_epochs_pretrain", 40.0))
+                    * n_train_tokens / max(1, tokens_per_step)
+                ))),
+            )
+        qa_batch_eff = min(batch_now, qa_train_examples) if qa_train_examples else batch_now
+        qa_steps_eff = qa_steps_now
+        if auto_steps_cfg and qa_train_examples > 0:
+            steps_per_epoch_qa = max(1, int(math.ceil(qa_train_examples / max(1, qa_batch_eff))))
+            qa_steps_eff = min(
+                qa_steps_now,
+                max(1, int(math.ceil(
+                    float(getattr(self.config.train, "target_epochs_posttrain", 100.0))
+                    * steps_per_epoch_qa
+                ))),
+            )
         snap["training_plan"] = {
-            "max_steps": steps_now,
-            "qa_max_steps": qa_steps_now,
+            "max_steps": pre_steps_eff,
+            "configured_max_steps": steps_now,
+            "qa_max_steps": qa_steps_eff,
+            "configured_qa_max_steps": qa_steps_now,
             "effective_batch_size": batch_now,
+            "qa_effective_batch_size": qa_batch_eff,
             "context_length": ctx_now,
             "tokens_per_step": tokens_per_step,
             "train_tokens_epoch": n_train_tokens,
-            "epochs_pretrain_estimate": (steps_now * tokens_per_step / n_train_tokens) if n_train_tokens else None,
-            "qa_train_examples": int((read_json(self.run_dir / "qa_meta.json", default={}) or {}).get("n_train", 0) or 0),
-            "qa_examples_per_step_estimate": batch_now,
+            "epochs_pretrain_estimate": (pre_steps_eff * tokens_per_step / n_train_tokens) if n_train_tokens else None,
+            "qa_train_examples": qa_train_examples,
+            "qa_examples_per_step_estimate": qa_batch_eff,
+            "auto_steps_from_batch": auto_steps_cfg,
             "device": str(self.device),
         }
         snap["analysis_pending"] = bool(self.analysis_pending)

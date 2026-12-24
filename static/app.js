@@ -614,6 +614,7 @@ const HP_SCHEMA = [
       { path: "model.n_heads", label: "Heads", type: "divisors", help: "muss d_model teilen" },
       { path: "model.d_ff", label: "d_ff (MLP)", type: "int", min: 8, step: 8, help: "mindestens d_model" },
       { path: "model.dropout", label: "Dropout", type: "float", min: 0, max: 0.95, step: 0.01 },
+      { path: "model.label_smoothing", label: "Label Smoothing", type: "float", min: 0, max: 0.49, step: 0.01 },
       { path: "model.tie_weights", label: "Weight Tying", type: "bool" },
       { path: "model.init_std", label: "Init-Std", type: "float", min: 0.0001, step: 0.001 },
     ],
@@ -626,6 +627,9 @@ const HP_SCHEMA = [
       { path: "train.auto_batch_size", label: "Batch auto aus RAM", type: "bool", help: "setzt Batchsize automatisch aus RAM-Budget" },
       { path: "train.batch_ram_fraction", label: "RAM-Anteil (0.7 = 70%)", type: "float", min: 0.05, max: 0.95, step: 0.05, help: "max. Anteil des physischen RAMs; Swap wird abgezogen" },
       { path: "train.gpu_memory_fraction", label: "GPU-VRAM-Anteil (0.8 = 80%)", type: "float", min: 0.1, max: 0.95, step: 0.05, help: "Zielauslastung des freien GPU-Speichers" },
+      { path: "train.auto_steps_from_batch", label: "Schritte aus Batch/Eppchen", type: "bool", help: "begrenzt max_steps automatisch auf Ziel-Epochen" },
+      { path: "train.target_epochs_pretrain", label: "Ziel-Epochen Pre", type: "float", min: 1, step: 1 },
+      { path: "train.target_epochs_posttrain", label: "Ziel-Epochen Post", type: "float", min: 1, step: 1 },
       { path: "train.batch_size_max", label: "Max. Batch (auto)", type: "int", min: 1, help: "Obergrenze für die Auto-Batch-Größe" },
       { path: "train.max_steps", label: "Max. Steps", type: "int", min: 1 },
       { path: "train.eval_interval", label: "Eval-Intervall", type: "int", min: 1, help: "Checkpoint-Intervall" },
@@ -915,6 +919,8 @@ function validateDraft() {
   req(num("train.batch_size_max") >= 1, "train.batch_size_max", "Max. Batch muss >= 1 sein.");
   req(num("train.batch_ram_fraction") >= 0.05 && num("train.batch_ram_fraction") <= 0.95, "train.batch_ram_fraction", "RAM-Anteil muss in [0.05, 0.95] liegen.");
   req(num("train.gpu_memory_fraction") >= 0.1 && num("train.gpu_memory_fraction") <= 0.95, "train.gpu_memory_fraction", "GPU-VRAM-Anteil muss in [0.1, 0.95] liegen.");
+  req(num("train.target_epochs_pretrain") > 0, "train.target_epochs_pretrain", "Ziel-Epochen Pre muss > 0 sein.");
+  req(num("train.target_epochs_posttrain") > 0, "train.target_epochs_posttrain", "Ziel-Epochen Post muss > 0 sein.");
   req(num("train.max_steps") >= 1, "train.max_steps", "Max. Steps muss >= 1 sein.");
   req(num("train.eval_interval") >= 1, "train.eval_interval", "Eval-Intervall muss >= 1 sein.");
   req(num("train.eval_batches") >= 1, "train.eval_batches", "Eval-Batches muss >= 1 sein.");
@@ -1378,9 +1384,10 @@ function renderTrainingPlan(st) {
   const p = st.training_plan;
   const bp = st.batch_plan || {};
   const rows = [
-    ["Pre-Schritte", p.max_steps],
-    ["Post-Schritte", p.qa_max_steps],
+    ["Pre-Schritte", `${p.max_steps}${p.configured_max_steps && p.configured_max_steps !== p.max_steps ? ` (auto statt ${p.configured_max_steps})` : ""}`],
+    ["Post-Schritte", `${p.qa_max_steps}${p.configured_qa_max_steps && p.configured_qa_max_steps !== p.qa_max_steps ? ` (auto statt ${p.configured_qa_max_steps})` : ""}`],
     ["Effektive Batch-Größe", `${p.effective_batch_size}${bp.auto ? " (auto)" : ""}`],
+    ["QA-Batch (effektiv)", p.qa_effective_batch_size ?? "–"],
     ["Kontext", p.context_length],
     ["Tokens / Step", Number(p.tokens_per_step || 0).toLocaleString("de-DE")],
     ["Train-Tokens / Epoche", p.train_tokens_epoch ? Number(p.train_tokens_epoch).toLocaleString("de-DE") : "–"],

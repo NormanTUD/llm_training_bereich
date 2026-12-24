@@ -450,6 +450,36 @@ def train_model(
         except Exception:
             pass
 
+    if use_example_batches and train_sampler is not None:
+        n_examples = len(getattr(train_sampler, "examples", []))
+        if n_examples > 0 and batch_size > n_examples:
+            batch_size = n_examples
+            if hasattr(train_sampler, "set_batch_size"):
+                train_sampler.set_batch_size(batch_size)
+
+    auto_steps_used = bool(getattr(cfg, "auto_steps_from_batch", False))
+    if auto_steps_used and not resume and int(extra_steps or 0) == 0:
+        if use_example_batches and train_sampler is not None:
+            n_examples = max(1, len(getattr(train_sampler, "examples", [])))
+            eff_batch = max(1, min(batch_size, n_examples))
+            steps_per_epoch = max(1, int(math.ceil(n_examples / eff_batch)))
+            auto_steps = max(1, int(math.ceil(float(getattr(cfg, "target_epochs_posttrain", 100.0)) * steps_per_epoch)))
+        else:
+            n_train_tokens = max(1, int(train_t.numel()))
+            tokens_per_step = max(1, int(batch_size) * int(config.model.context_length))
+            auto_steps = max(1, int(math.ceil(float(getattr(cfg, "target_epochs_pretrain", 40.0)) * n_train_tokens / tokens_per_step)))
+        if auto_steps < steps_total:
+            _log(
+                state,
+                f"{log_label}: Auto-Steps aus Batch/Epoch-Ziel: {auto_steps} statt {steps_total} "
+                f"(Batch {batch_size}, Ziel-Epochen "
+                f"{getattr(cfg, 'target_epochs_posttrain', 100.0) if use_example_batches else getattr(cfg, 'target_epochs_pretrain', 40.0)}).",
+            )
+            steps_total = auto_steps
+    if auto_steps_used:
+        eval_every = max(1, min(int(cfg.eval_interval), max(1, steps_total // 5)))
+        warmup = min(warmup, max(1, steps_total // 10))
+
     adaptive_lr = bool(getattr(cfg, "adaptive_lr", False))
     lr_current = learning_rate_base
     lr_min = learning_rate_base * float(getattr(cfg, "lr_min_factor", 0.05))
@@ -682,7 +712,7 @@ def train_model(
         f"{log_label}: "
         f"{model.num_parameters():,} Parameter, device={device}, "
         f"{steps_total} Schritte, batch={batch_size}{' (auto)' if auto_batch_used else ''}, "
-        f"ctx={config.model.context_length}.",
+        f"ctx={config.model.context_length}, eval_every={eval_every}, warmup={warmup}.",
     )
 
     step = start_step

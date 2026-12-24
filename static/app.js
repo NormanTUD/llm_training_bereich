@@ -492,6 +492,7 @@ function initControls() {
   if ($("btnAutosaveResume")) $("btnAutosaveResume").addEventListener("click", () => handleAutosave("resume"));
   if ($("btnAutosaveLoad")) $("btnAutosaveLoad").addEventListener("click", () => handleAutosave("load"));
   if ($("btnAutosaveDiscard")) $("btnAutosaveDiscard").addEventListener("click", () => handleAutosave("discard"));
+  if ($("btnAutosaveClose")) $("btnAutosaveClose").addEventListener("click", hideAutosaveModal);
   $$(".nav-tile[data-goto]").forEach((btn) => {
     btn.addEventListener("click", () => clickTab(btn.dataset.goto));
   });
@@ -1345,15 +1346,20 @@ function resumeStageFromButton(stage) {
     toast("Kein Autosave für diese Stufe vorhanden.", "error");
     return;
   }
+  if (info.compatible === false) {
+    toast(`Autosave nicht kompatibel: ${info.incompatible_reason || "Config geändert"}`, "error");
+    return;
+  }
   const atHardCap = info.step != null && info.max_steps != null && Number(info.step) >= Number(info.max_steps);
   startResumeStage(stage, atHardCap ? 500 : 0);
 }
 
 function resumeLatestTraining() {
   const autos = S.status?.autosaves || {};
-  const items = Object.values(autos).filter(Boolean);
+  const items = Object.values(autos).filter((a) => a && a.compatible !== false);
   if (!items.length) {
-    toast("Kein Autosave vorhanden.", "error");
+    const anyIncompat = Object.values(autos).some((a) => a && a.compatible === false);
+    toast(anyIncompat ? "Autosave ist mit der aktuellen Config nicht kompatibel." : "Kein Autosave vorhanden.", "error");
     return;
   }
   items.sort((a, b) => Number(b.saved_at_ts || 0) - Number(a.saved_at_ts || 0));
@@ -1781,13 +1787,16 @@ function renderHomeStageCard(st, stageKey) {
   const resumeBtn = $(isPre ? "btnHomeResumePretrain" : "btnHomeResumePosttrain");
   const autoInfo = (st.autosaves || {})[stageKey];
   if (resumeBtn) {
-    resumeBtn.disabled = running || !autoInfo;
+    const compatible = !!autoInfo && autoInfo.compatible !== false;
+    resumeBtn.disabled = running || !compatible;
     if (autoInfo) {
       const atHardCap = autoInfo.step != null && autoInfo.max_steps != null && Number(autoInfo.step) >= Number(autoInfo.max_steps);
-      resumeBtn.textContent = atHardCap
-        ? `Weiter (+500, ab Step ${autoInfo.step ?? "?"})`
-        : `Weiter trainieren (ab Step ${autoInfo.step ?? "?"})`;
-      resumeBtn.title = `Autosave: Step ${autoInfo.step ?? "?"}/${autoInfo.max_steps ?? "?"} · ${autoInfo.status || "?"}`;
+      resumeBtn.textContent = compatible
+        ? (atHardCap ? `Weiter (+500, ab Step ${autoInfo.step ?? "?"})` : `Weiter trainieren (ab Step ${autoInfo.step ?? "?"})`)
+        : "Autosave inkompatibel";
+      resumeBtn.title = compatible
+        ? `Autosave: Step ${autoInfo.step ?? "?"}/${autoInfo.max_steps ?? "?"} · ${autoInfo.status || "?"}`
+        : `Nicht kompatibel: ${autoInfo.incompatible_reason || "Config geändert"}`;
     } else {
       resumeBtn.textContent = "Weiter trainieren";
       resumeBtn.title = "Kein Autosave vorhanden";
@@ -2009,9 +2018,13 @@ function renderStatus(st) {
     $("btnStop").textContent = st.stop_requested ? "Stop angefordert ..." : "Stoppen";
   }
   if ($("btnResumeLast")) {
-    const anyAuto = Object.keys(st.autosaves || {}).length > 0;
-    $("btnResumeLast").disabled = busy || !anyAuto;
-    $("btnResumeLast").title = anyAuto ? "Weitertrainieren ab letztem Autosave" : "Kein Autosave vorhanden";
+    const autos = Object.values(st.autosaves || {});
+    const anyCompatible = autos.some((a) => a && a.compatible !== false);
+    const anyIncompat = autos.some((a) => a && a.compatible === false);
+    $("btnResumeLast").disabled = busy || !anyCompatible;
+    $("btnResumeLast").title = anyCompatible
+      ? "Weitertrainieren ab letztem Autosave"
+      : (anyIncompat ? "Autosave ist mit der aktuellen Config nicht kompatibel" : "Kein Autosave vorhanden");
   }
   if ($("btnSaveCheckpoint")) $("btnSaveCheckpoint").disabled = !st.model_ready;
   if ($("btnLiveSample")) $("btnLiveSample").disabled = !st.model_ready || !!r.live_running;
@@ -5272,8 +5285,10 @@ async function loadAutosavePrompt() {
       $("autosaveExtraSteps").value = done ? 500 : 0;
     }
     const stageLabel = a.stage === "posttrain" ? "Post-Training (Fragen/Antworten)" : "Pre-Training (Text)";
+    const compatible = a.compatible !== false;
     const rows = [
       ["Stage", stageLabel],
+      ["Kompatibel", compatible ? "ja" : `NEIN – ${a.incompatible_reason || "Config geändert"}`],
       ["Status", a.status || (a.completed ? "finished" : "running")],
       ["Step", `${a.step ?? "?"} / ${a.max_steps ?? "?"}`],
       ["Best Val Loss", fmtNum(a.best_val_loss, 4)],
@@ -5287,6 +5302,9 @@ async function loadAutosavePrompt() {
         `<div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(String(v ?? "–"))}</div>`
       ).join("");
     }
+    if ($("btnAutosaveResume")) $("btnAutosaveResume").disabled = !compatible;
+    if ($("btnAutosaveLoad")) $("btnAutosaveLoad").disabled = !compatible;
+    if ($("btnAutosaveDiscard")) $("btnAutosaveDiscard").textContent = compatible ? "Verwerfen" : "Alten Autosave verwerfen";
     if ($("autosaveModal")) $("autosaveModal").classList.remove("hidden");
   } catch (err) {
     // Kein Autosave oder Endpoint nicht erreichbar: einfach normal starten.
@@ -5297,6 +5315,10 @@ async function handleAutosave(action) {
   const a = S.autosaveInfo;
   if (!a) {
     hideAutosaveModal();
+    return;
+  }
+  if (action !== "discard" && a.compatible === false) {
+    toast(`Autosave nicht kompatibel: ${a.incompatible_reason || "Config geändert"}`, "error");
     return;
   }
   try {

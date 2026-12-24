@@ -887,6 +887,18 @@ class Runtime:
         with self.lock:
             if self.is_running():
                 return False
+            if resume:
+                info = self.autosave_info()
+                item = next(
+                    (a for a in info.get("autosaves", []) if a.get("stage") == mode),
+                    None,
+                )
+                if item is not None and not item.get("compatible", True):
+                    raise RuntimeError(
+                        f"Autosave ({mode}) ist nicht kompatibel: "
+                        f"{item.get('incompatible_reason') or 'Config geändert'}. "
+                        "Bitte diese Stufe neu starten oder den Autosave verwerfen."
+                    )
             self.ready = False
             self.full_artifacts_valid = False
             self.analysis_pending = False
@@ -1926,6 +1938,24 @@ class Runtime:
         write_json(self.run_dir / "run_history.json", rows[-200:])
         return item
 
+    def _autosave_compatibility(self, stage: str, sidecar: Dict[str, Any]) -> tuple[bool, str]:
+        model_fp = self.config.model_fingerprint()
+        if sidecar.get("config_fingerprint") != model_fp:
+            return False, "Modell-/Trainings-Config hat sich geändert"
+        if stage == "posttrain" and sidecar.get("qa_fingerprint") != qa_fingerprint(self.config):
+            return False, "QA-Datensatz oder QA-Config hat sich geändert"
+        tok_sha = sidecar.get("tokenizer_sha")
+        cur_tok = self._tokenizer_sha()
+        if tok_sha and cur_tok and tok_sha != cur_tok:
+            return False, "Tokenizer hat sich geändert"
+        meta = sidecar.get("meta") or {}
+        text_sha = meta.get("text_sha")
+        dataset = read_json(self.run_dir / "dataset.json", default={})
+        cur_text = dataset.get("text_sha256")
+        if text_sha and cur_text and text_sha != cur_text:
+            return False, "Trainingskorpus hat sich geändert"
+        return True, ""
+
     def autosave_summary(self) -> Dict[str, Any]:
         out: Dict[str, Any] = {}
         for stage in ("pretrain", "posttrain"):
@@ -1933,8 +1963,11 @@ class Runtime:
             path = self.run_dir / f"autosave_{stage}.pt"
             if not sidecar or not path.exists():
                 continue
+            compatible, reason = self._autosave_compatibility(stage, sidecar)
             out[stage] = {
                 "stage": stage,
+                "compatible": compatible,
+                "incompatible_reason": reason,
                 "step": sidecar.get("step"),
                 "max_steps": sidecar.get("max_steps"),
                 "status": sidecar.get("status"),
@@ -1959,6 +1992,9 @@ class Runtime:
             item["stage"] = stage
             item["file"] = path.name
             item["size"] = path.stat().st_size
+            compatible, reason = self._autosave_compatibility(stage, sidecar)
+            item["compatible"] = compatible
+            item["incompatible_reason"] = reason
             items.append(item)
         items.sort(key=lambda x: float(x.get("saved_at_ts") or 0.0), reverse=True)
         return {

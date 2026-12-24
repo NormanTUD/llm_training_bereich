@@ -17,7 +17,17 @@
       <div class="brand-sub">Mini-LLM · Layer-Aktivierungen · Grid/Voronoi-Novelty</div>
     </div>
   </div>
+  <div class="top-live" id="liveTicker" aria-live="polite">
+    <span class="live-dot" id="liveDot"></span>
+    <span class="ticker-main" id="tickerMain">Idle</span>
+    <span class="ticker-chip" id="tickerStep">Step –</span>
+    <span class="ticker-chip" id="tickerLoss">Loss –</span>
+    <span class="ticker-chip" id="tickerVal">Val –</span>
+    <span class="ticker-chip" id="tickerLr">LR –</span>
+    <span class="ticker-chip" id="tickerGpu">GPU –</span>
+  </div>
   <div class="statusline">
+    <button id="btnToggleSidebar" class="btn small ghost topbar-menu" title="Sidebar ein-/ausblenden">Menü</button>
     <span id="statusBadge" class="badge">idle</span>
     <span id="statusMessage" class="status-message">noch nicht gestartet</span>
     <span id="deviceBadge" class="badge muted"></span>

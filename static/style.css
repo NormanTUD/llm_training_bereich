@@ -977,3 +977,89 @@ select:focus, input:focus, textarea:focus {
 .gpu-live-stat .val { font-family: var(--mono); font-size: 15px; font-weight: 750; margin-top: 3px; color: #f1f7fe; }
 .gpu-raw-details { margin-top: 10px; }
 .gpu-raw-details summary { cursor: pointer; color: var(--muted); font-size: 11.5px; }
+
+/* Sticky live ticker + dynamic dashboard polish */
+.topbar { gap: 14px; }
+.top-live {
+  flex: 1 1 auto; min-width: 0;
+  display: flex; align-items: center; gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: rgba(148,163,184,0.045);
+  overflow: hidden;
+}
+.live-dot {
+  width: 8px; height: 8px; border-radius: 99px; flex: 0 0 auto;
+  background: var(--dim);
+}
+.live-dot.running {
+  background: var(--warn);
+  box-shadow: 0 0 0 4px rgba(251,191,36,0.16);
+  animation: livePulse 1.4s ease-in-out infinite;
+}
+.live-dot.ok { background: var(--ok); }
+.live-dot.err { background: var(--danger); }
+@keyframes livePulse { 0%,100% { opacity: 1; } 50% { opacity: .35; } }
+.ticker-main {
+  font-size: 11.5px; font-weight: 700; color: #dce9f6;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  max-width: 260px;
+}
+.ticker-chip {
+  font-family: var(--mono); font-size: 10.5px; color: var(--muted);
+  white-space: nowrap; padding: 2px 7px; border-radius: 999px;
+  background: rgba(148,163,184,0.07); border: 1px solid rgba(148,163,184,0.09);
+}
+.ticker-chip strong { color: #eef6ff; font-weight: 700; }
+.topbar-menu { min-height: 28px; padding: 4px 8px; font-size: 11px; }
+.topbar::after {
+  content: ""; position: absolute; left: 0; bottom: -1px; height: 2px;
+  width: calc(var(--progress, 0) * 100%);
+  background: linear-gradient(90deg, var(--accent), var(--accent-2), var(--violet));
+  transition: width 350ms ease;
+  box-shadow: 0 0 12px rgba(94,234,212,0.45);
+}
+.app-shell.sidebar-collapsed { grid-template-columns: 0 minmax(0, 1fr); }
+.app-shell.sidebar-collapsed .sidebar-nav { display: none; }
+.training-stage-card .kv {
+  grid-template-columns: minmax(78px, .35fr) minmax(0, 1fr) minmax(78px, .35fr) minmax(0, 1fr);
+  column-gap: 12px; row-gap: 4px;
+}
+.training-stage-card .kv .k { font-size: 10.5px; }
+.training-stage-card .kv .v { font-size: 10.5px; }
+.gpu-gauge-row { display: flex; gap: 12px; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.gpu-gauge {
+  --pct: 0;
+  width: 78px; height: 78px; flex: 0 0 auto;
+  border-radius: 50%;
+  background: conic-gradient(var(--accent) calc(var(--pct) * 1%), rgba(148,163,184,0.12) 0);
+  display: grid; place-items: center;
+  box-shadow: inset 0 0 0 1px rgba(148,163,184,0.15);
+  transition: background 350ms ease;
+}
+.gpu-gauge.blue { background: conic-gradient(var(--accent-2) calc(var(--pct) * 1%), rgba(148,163,184,0.12) 0); }
+.gpu-gauge.violet { background: conic-gradient(var(--violet) calc(var(--pct) * 1%), rgba(148,163,184,0.12) 0); }
+.gpu-gauge-inner {
+  width: 62px; height: 62px; border-radius: 50%;
+  background: #0b131d; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  border: 1px solid var(--line);
+}
+.gpu-gauge-inner b { font-family: var(--mono); font-size: 13px; color: #f2f8ff; }
+.gpu-gauge-inner span { font-size: 8px; text-transform: uppercase; letter-spacing: .6px; color: var(--dim); }
+.gpu-sub-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.gpu-sub-stat { border: 1px solid var(--line); border-radius: 9px; padding: 6px 8px; background: rgba(148,163,184,0.04); }
+.gpu-sub-stat .lbl { font-size: 8.5px; color: var(--dim); text-transform: uppercase; letter-spacing: .5px; }
+.gpu-sub-stat .val { font-family: var(--mono); font-size: 12px; color: #eaf4ff; margin-top: 2px; }
+@media (max-width: 1450px) {
+  .top-live .ticker-chip:nth-last-child(-n+2) { display: none; }
+  .ticker-main { max-width: 170px; }
+}
+@media (max-width: 1150px) {
+  .top-live { display: none; }
+}
+@media (max-width: 700px) {
+  .training-stage-card .kv { grid-template-columns: minmax(78px, .4fr) minmax(0, 1fr); }
+  .gpu-gauge { width: 66px; height: 66px; }
+  .gpu-gauge-inner { width: 52px; height: 52px; }
+}

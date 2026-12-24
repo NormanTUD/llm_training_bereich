@@ -23,7 +23,11 @@
     "min_context_tokens": 2,
     "seed": 42,
     "qa_path": "data/qa.jsonl",
-    "qa_count": 10000
+    "qa_count": 20000,
+    "extra_texts_enabled": true,
+    "extra_texts_dir": "data/nietzsche",
+    "extra_raw_dir": "data/nietzsche_raw",
+    "combined_text_path": "data/nietzsche_all.txt"
   },
   "tokenizer": {
     "vocab_size": 2048,
@@ -185,5 +189,5 @@
     "open_browser": true,
     "auth_token": ""
   },
-  "_revision": 23
+  "_revision": 24
 }

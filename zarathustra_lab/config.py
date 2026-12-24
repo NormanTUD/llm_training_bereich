@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Type, TypeVar, get_type_hints
 
 
-CONFIG_REVISION = 23
+CONFIG_REVISION = 24
 
 GUTENBERG_URLS = [
     "https://gutenberg.pglaf.org/7/2/0/7205/7205-0.txt",
@@ -27,7 +27,11 @@ class DataConfig:
     text_path: str = "data/zarathustra.txt"
     raw_path: str = "data/zarathustra_raw.txt"
     qa_path: str = "data/qa.jsonl"
-    qa_count: int = 10000
+    qa_count: int = 20000
+    extra_texts_enabled: bool = True
+    extra_texts_dir: str = "data/nietzsche"
+    extra_raw_dir: str = "data/nietzsche_raw"
+    combined_text_path: str = "data/nietzsche_all.txt"
     urls: List[str] = field(default_factory=lambda: list(GUTENBERG_URLS))
     download: bool = True
     val_fraction: float = 0.08

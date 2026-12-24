@@ -415,9 +415,11 @@ def generate_qa_dataset(
     count: int = 10000,
     seed: int = 42,
     log=print,
+    paragraphs: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
-    text = Path(text_path).read_text(encoding="utf-8")
-    paragraphs = split_paragraphs(text)
+    if paragraphs is None:
+        text = Path(text_path).read_text(encoding="utf-8")
+        paragraphs = split_paragraphs(text)
     pairs = generate_qa_pairs(paragraphs, count=count, seed=seed)
     write_qa_jsonl(out_path, pairs)
     counts: Dict[str, int] = {}
@@ -478,21 +480,28 @@ def ensure_qa_dataset(config: Any, paragraphs: Optional[Sequence[str]] = None, l
     existing = read_qa_jsonl(path)
     if len(existing) >= expected and qa_file_sha256(path):
         return path
+    corpus_path = Path(config.data.run_dir) / "corpus.txt"
     if paragraphs is None:
-        text_path = Path(config.data.text_path)
-        if not text_path.exists():
-            raise FileNotFoundError(
-                f"QA-Datensatz fehlt ({path}) und Textdatei nicht gefunden ({text_path})."
-            )
-        text = text_path.read_text(encoding="utf-8")
+        if corpus_path.exists():
+            text = corpus_path.read_text(encoding="utf-8")
+        else:
+            text_path = Path(getattr(config.data, "combined_text_path", config.data.text_path))
+            if not text_path.exists():
+                text_path = Path(config.data.text_path)
+            if not text_path.exists():
+                raise FileNotFoundError(
+                    f"QA-Datensatz fehlt ({path}) und Textdatei nicht gefunden ({text_path})."
+                )
+            text = text_path.read_text(encoding="utf-8")
         paragraphs = split_paragraphs(text)
     log(f"QA: {path} fehlt oder ist unvollständig; erzeuge {expected} Fragen aus dem Text ...")
     generate_qa_dataset(
-        config.data.text_path,
+        corpus_path if corpus_path.exists() else config.data.text_path,
         path,
         count=expected,
         seed=int(config.data.seed),
         log=log,
+        paragraphs=paragraphs,
     )
     return path
 

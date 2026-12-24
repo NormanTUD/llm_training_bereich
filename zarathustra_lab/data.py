@@ -13,7 +13,59 @@ from .config import Config
 from .utils import ensure_dir, read_json, write_json
 
 
-CLEAN_REVISION = 2
+CLEAN_REVISION = 3
+
+EXTRA_NIETZSCHE_WORKS = [
+    {
+        "id": 7204,
+        "title": "Jenseits von Gut und Böse",
+        "urls": [
+            "https://www.gutenberg.org/cache/epub/7204/pg7204.txt",
+            "https://www.gutenberg.org/files/7204/7204-0.txt",
+        ],
+    },
+    {
+        "id": 7203,
+        "title": "Götzen-Dämmerung",
+        "urls": [
+            "https://www.gutenberg.org/cache/epub/7203/pg7203.txt",
+            "https://www.gutenberg.org/files/7203/7203-0.txt",
+        ],
+    },
+    {
+        "id": 7202,
+        "title": "Ecce homo",
+        "urls": [
+            "https://www.gutenberg.org/cache/epub/7202/pg7202.txt",
+            "https://www.gutenberg.org/files/7202/7202-0.txt",
+        ],
+    },
+    {
+        "id": 7207,
+        "title": "Menschliches, Allzumenschliches",
+        "urls": [
+            "https://www.gutenberg.org/cache/epub/7207/pg7207.txt",
+            "https://www.gutenberg.org/files/7207/7207-0.txt",
+        ],
+    },
+    {
+        "id": 7206,
+        "title": "Die Geburt der Tragödie",
+        "urls": [
+            "https://www.gutenberg.org/cache/epub/7206/pg7206.txt",
+            "https://www.gutenberg.org/files/7206/7206-0.txt",
+        ],
+    },
+    {
+        "id": 60360,
+        "title": "Der Wille zur Macht",
+        "urls": [
+            "https://www.gutenberg.org/cache/epub/60360/pg60360.txt",
+            "https://www.gutenberg.org/files/60360/60360-0.txt",
+        ],
+    },
+]
+
 
 START_RE = re.compile(
     r"\*\*\*\s*START OF (?:THE|THIS) PROJECT GUTENBERG EBOOK[^\n]*\*\*\*",
@@ -89,6 +141,78 @@ def clean_gutenberg(text: str) -> str:
     text = MULTI_BLANK_RE.sub("\n\n", text)
     text = "\n".join(line.rstrip() for line in text.split("\n"))
     return text.strip() + "\n"
+
+
+def _download_text_urls(urls: Sequence[str], dest: Path, log=print) -> str:
+    import urllib.request
+
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+            "Chrome/120 Safari/537.36 zarathustra-feature-space-lab/1.0"
+        )
+    }
+    errors: List[str] = []
+    for url in urls:
+        try:
+            log(f"Zusatztext: lade {url}")
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=45) as resp:
+                data = resp.read()
+            if len(data) < 5000:
+                raise RuntimeError(f"zu klein ({len(data)} Bytes)")
+            dest.write_bytes(data)
+            return data.decode("utf-8-sig", errors="replace")
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{url}: {exc}")
+    raise RuntimeError("Konnte Zusatztext nicht laden: " + "; ".join(errors))
+
+
+def ensure_extra_texts(config: "Config", log=print) -> List[str]:
+    """Download/clean the additional public-domain Nietzsche works once."""
+    if not bool(getattr(config.data, "extra_texts_enabled", False)):
+        return []
+    clean_dir = ensure_dir(config.data.extra_texts_dir)
+    raw_dir = ensure_dir(config.data.extra_raw_dir)
+    texts: List[str] = []
+    for work in EXTRA_NIETZSCHE_WORKS:
+        wid = int(work["id"])
+        clean_path = clean_dir / f"{wid}.txt"
+        raw_path = raw_dir / f"{wid}.txt"
+        try:
+            if clean_path.exists() and clean_path.stat().st_size > 2000:
+                text = clean_path.read_text(encoding="utf-8")
+            elif raw_path.exists() and raw_path.stat().st_size > 2000:
+                raw = raw_path.read_text(encoding="utf-8-sig", errors="replace")
+                text = clean_gutenberg(raw)
+                clean_path.write_text(text, encoding="utf-8")
+            elif bool(getattr(config.data, "download", True)):
+                raw = _download_text_urls(work["urls"], raw_path, log=log)
+                text = clean_gutenberg(raw)
+                clean_path.write_text(text, encoding="utf-8")
+                log(f"Zusatztext: {work['title']} bereinigt ({len(text)} Zeichen).")
+            else:
+                continue
+            if len(text.strip()) >= 2000:
+                texts.append(text)
+        except Exception as exc:  # noqa: BLE001
+            log(f"Zusatztext: {work['title']} übersprungen ({exc}).")
+    return texts
+
+
+def build_combined_corpus(config: "Config", primary_text: str, log=print) -> str:
+    extra = ensure_extra_texts(config, log=log)
+    combined = primary_text.rstrip() + ("\n\n" + "\n\n".join(x.strip() for x in extra) if extra else "") + "\n"
+    combined_path = Path(getattr(config.data, "combined_text_path", ""))
+    if str(combined_path) not in {"", "."}:
+        ensure_dir(combined_path.parent)
+        combined_path.write_text(combined, encoding="utf-8")
+    log(
+        f"Korpus: {1 + len(extra)} Werke zusammengeführt "
+        f"({len(combined):,} Zeichen)."
+    )
+    return combined
 
 
 def split_paragraphs(text: str, min_chars: int = 20) -> List[str]:
@@ -171,6 +295,11 @@ def ensure_dataset(config: Config, log=print, refresh: bool = False) -> Dict[str
             "Setze data.download=true oder lege den Text manuell ab."
         )
 
+    try:
+        text = build_combined_corpus(config, text, log=log)
+    except Exception as exc:  # noqa: BLE001
+        log(f"Korpus: Zusatztexte konnten nicht geladen werden, nutze nur Haupttext ({exc}).")
+
     if data_cfg.max_chars and len(text) > data_cfg.max_chars:
         cut = text[: data_cfg.max_chars]
         # avoid cutting in the middle of a word/paragraph when possible
@@ -180,6 +309,7 @@ def ensure_dataset(config: Config, log=print, refresh: bool = False) -> Dict[str
         text = cut + "\n"
         log(f"Daten: auf {len(text)} Zeichen begrenzt (data.max_chars).")
 
+    (run_dir / "corpus.txt").write_text(text, encoding="utf-8")
     paragraphs = split_paragraphs(text, data_cfg.min_paragraph_chars)
     if not paragraphs:
         raise RuntimeError("Keine Paragraphen nach der Bereinigung gefunden.")
@@ -199,6 +329,7 @@ def ensure_dataset(config: Config, log=print, refresh: bool = False) -> Dict[str
         "paragraph_chars": total_chars,
         "words": len(text.split()),
         "n_paragraphs": len(paragraphs),
+        "n_extra_works": len(EXTRA_NIETZSCHE_WORKS) if getattr(data_cfg, "extra_texts_enabled", False) else 0,
         "n_train_paragraphs": len(train_idx),
         "n_val_paragraphs": len(val_idx),
         "train_chars": train_chars,

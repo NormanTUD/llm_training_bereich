@@ -15,7 +15,7 @@ einfach mit `python3` ausführen kannst.
 - Mini-GPT mit wenigen Layern, Byte-Level-BPE und kleinem Vokabular.
 - **Zweistufiges, getrennt gestartetes Training:**
   1. **Pre-Training** lernt auf dem Zarathustra-Text selbst (Next-Token).
-  2. **Post-Training** trainiert separat auf 10.000 Fragen & Antworten aus
+  2. **Post-Training** trainiert separat auf 20.000 Fragen & Antworten aus
      zufälligen Absätzen (inkl. Tippfehler/Noise). Der Loss zählt nur auf den
      Antwort-Tokens (Answer-Only-Masking, Frage-Tokens werden ignoriert).
      Beide Stufen müssen manuell gestartet werden und haben eigene Loss-Plots,
@@ -59,8 +59,13 @@ einfach mit `python3` ausführen kannst.
 - **Trainingsplan-Vorschau & nächster Schritt:** Startseite zeigt den
   empfohlenen nächsten Schritt; Pipeline zeigt Schritte, Batch, Tokens/Step,
   Epochen-Schätzung. Runs lassen sich als ZIP exportieren/importieren.
-- Trainingsdaten: Zarathustra von Project Gutenberg (mit Spiegeln und lokalem
-  Fallback), inklusive bereinigter Text, Paragraph-Split und Holdout.
+- **Mehrwerks-Korpus:** Neben *Also sprach Zarathustra* werden sechs weitere
+  gemeinfreie Nietzsche-Werke von Project Gutenberg automatisch geladen und
+  mit-trainiert: *Jenseits von Gut und Böse*, *Götzen-Dämmerung*, *Ecce homo*,
+  *Menschliches, Allzumenschliches*, *Die Geburt der Tragödie* und *Der Wille
+  zur Macht* (zusammen ~2,8 Mio. Zeichen, ~7.000 Absätze). Alle Texte werden
+  zu einem Korpus kombiniert (`data/nietzsche_all.txt`); QA-Fragen werden aus
+  allen Werken erzeugt.
 - Aktivierungen pro Layer:
   - Residualstream (Embedding + nach jedem Block)
   - Attention-Ausgabe
@@ -211,12 +216,12 @@ python3 zarathustra.py --retrain
 
 ## Fragen an das Modell (Stufe 2)
 
-Der QA-Datensatz liegt unter `data/qa.jsonl` und enthält 10.000 eindeutige
+Der QA-Datensatz liegt unter `data/qa.jsonl` und enthält 20.000 eindeutige
 Frage/Antwort-Paare aus zufällig gewählten Absätzen. Er wird beim ersten
 Lauf automatisch erzeugt, falls er fehlt. Manuell neu erzeugen:
 
 ```bash
-python3 generate_qa.py --count 10000 --seed 42
+python3 generate_qa.py --count 20000 --seed 42
 ```
 
 Die Fragen werden aus verschiedenen Blickwinkeln an zufällige Absätze gestellt:
@@ -355,7 +360,7 @@ Die Pipeline hat diese Stages:
    Train/Val aufteilen.
 2. **Tokenizer**: Byte-Level-BPE, trainiert auf den Train-Paragraphen.
 3. **Training**: getrennt und manuell — Pre-Training auf dem Text, danach
-   optional Post-Training auf 10.000 Fragen/Antworten; jeweils
+   optional Post-Training auf 20.000 Fragen/Antworten; jeweils
    Next-Token-Cross-Entropy, AdamW, Cosine-Schedule, Early Stopping und
    Best-Checkpoint.
 4. **Aktivierungen**: Fensterweise Extraktion pro Layer und Space, als
@@ -1044,6 +1049,9 @@ Wichtige Felder:
 | `train.qa_learning_rate` | Lernrate Stufe 2 |
 | `train.qa_val_fraction` | Validierungsanteil der QA-Paare |
 | `data.qa_path` | Pfad zum QA-Datensatz (`data/qa.jsonl`) |
+| `data.qa_count` | Zielanzahl QA-Paare (Default 20000) |
+| `data.extra_texts_enabled` | weitere Nietzsche-Werke automatisch mitladen |
+| `data.combined_text_path` | kombinierter Gesamtkorpus |
 | `train.batch_size` | Batchsize (Fallback bzw. fix) |
 | `train.auto_batch_size` | Batchsize automatisch aus RAM berechnen |
 | `train.batch_ram_fraction` | RAM-Anteil für Auto-Batch (Default 0.7 = 70 %) |

@@ -15,6 +15,7 @@ from .model import TinyGPT, load_model, save_model
 from .utils import (
     auto_batch_plan,
     configure_device_backend,
+    format_bytes,
     ensure_dir,
     now_iso,
     set_seed,
@@ -655,6 +656,7 @@ def train_model(
             "running_loss": running_loss[-2000:],
             "device": str(device),
             "num_parameters": model.num_parameters(),
+            "tokens_seen": int(tokens_seen),
             "have_val": have_val,
             "effective_batch_size": int(batch_size),
             "batch_size_auto": bool(auto_batch_used),
@@ -709,6 +711,7 @@ def train_model(
             "python_rng_state": random.getstate(),
             "history": history,
             "running_loss": running_loss[-2000:],
+            "tokens_seen": int(tokens_seen),
             "best_val": best_val,
             "best_step": best_step,
             "best_train": best_train,
@@ -785,7 +788,78 @@ def train_model(
         f"{steps_total} Schritte, batch={batch_size}{' (auto)' if auto_batch_used else ''}, "
         f"ctx={config.model.context_length}, eval_every={eval_every}, warmup={warmup}.",
     )
+    try:
+        device_desc = str(device)
+        if device.type == "cuda":
+            props = torch.cuda.get_device_properties(device)
+            free_b, total_b = torch.cuda.mem_get_info(device)
+            device_desc += (
+                f" [{props.name}, {props.total_memory / 1024**3:.1f} GiB, "
+                f"frei {free_b / 1024**3:.1f} GiB, bf16={bool(amp_dtype == torch.bfloat16)}]"
+            )
+        _log(
+            state,
+            f"{log_label} [DEBUG config]: "
+            f"L={config.model.n_layers} H={config.model.n_heads} D={config.model.d_model} "
+            f"FF={config.model.d_ff} ctx={config.model.context_length} vocab={model.vocab_size}, "
+            f"dropout={config.model.dropout} label_smooth={getattr(config.model, 'label_smoothing', 0.0)} "
+            f"tie={config.model.tie_weights}, wd={cfg.weight_decay} grad_clip={cfg.grad_clip}.",
+        )
+        _log(
+            state,
+            f"{log_label} [DEBUG device]: {device_desc}, torch={torch.__version__}, "
+            f"threads={torch.get_num_threads() if device.type == 'cpu' else 'n/a'}.",
+        )
+        _log(
+            state,
+            f"{log_label} [DEBUG batching]: "
+            f"batch={batch_size}{' (VRAM/RAM auto)' if auto_batch_used else ' (fixed)'}, "
+            f"max_batch_cfg={getattr(cfg, 'batch_size_max', '?')}, "
+            f"sampler={'example' if use_example_batches else ('flat-epoch' if train_sampler is not None else 'flat-random')}, "
+            f"train_examples={len(getattr(train_sampler, 'examples', [])) if use_example_batches and train_sampler is not None else '-'}, "
+            f"train_tokens={int(train_t.numel())}, val_tokens={int(val_t.numel())}, "
+            f"rand_steps={steps_total}, auto_target_steps={auto_target_steps}, "
+            f"eval_every={eval_every}, warmup={warmup}.",
+        )
+        _log(
+            state,
+            f"{log_label} [DEBUG schedule]: "
+            f"lr_base={learning_rate_base:.3e}, adaptive_lr={adaptive_lr} "
+            f"(min_factor={getattr(cfg, 'lr_min_factor', 0.05)}, decay={lr_decay}, "
+            f"patience={lr_patience}, slope_threshold={lr_stagnation_threshold}, ema_alpha={lr_ema_alpha}), "
+            f"val_lr_patience={val_lr_patience}, val_lr_threshold={val_lr_threshold}, "
+            f"convergence_stop={convergence_stop} (patience={convergence_patience}, "
+            f"min_abs={min_improvement_abs}, min_rel={min_improvement_rel}).",
+        )
+        if batch_plan:
+            _log(
+                state,
+                f"{log_label} [DEBUG memory]: device={batch_plan.get('device_type')}, "
+                f"GPU={batch_plan.get('gpu_name')}, VRAM frei/gesamt="
+                f"{format_bytes(batch_plan.get('gpu_free_bytes', 0))}/"
+                f"{format_bytes(batch_plan.get('gpu_total_bytes', 0))}, "
+                f"GPU-Budget={format_bytes(batch_plan.get('gpu_usable_bytes', 0))}, "
+                f"RAM frei/gesamt={format_bytes(batch_plan.get('ram_available_bytes', 0))}/"
+                f"{format_bytes(batch_plan.get('ram_total_bytes', 0))}, "
+                f"RAM-Budget={format_bytes(batch_plan.get('usable_bytes', 0))}, "
+                f"est/sample={format_bytes(batch_plan.get('activation_bytes_per_sample', 0))}, "
+                f"est/batch={format_bytes(batch_plan.get('batch_memory_estimate_bytes', 0))}.",
+            )
+        if resume:
+            _log(
+                state,
+                f"{log_label} [DEBUG resume]: start_step={start_step}, "
+                f"lr_restored={lr_current:.3e}, optimizer_restored={not reset_optimizer}, "
+                f"best_val={best_val:.5f}, best_step={best_step}, stale={stale}, "
+                f"history_entries={len(history)}, running_loss_len={len(running_loss)}, "
+                f"reset_optimizer={reset_optimizer}.",
+            )
+    except Exception as exc:  # noqa: BLE001
+        _log(state, f"{log_label} [DEBUG]: Diagnoseausgabe teilweise fehlgeschlagen: {exc}")
 
+    tokens_seen = int(resume.get("tokens_seen", 0)) if resume else 0
+    tokens_since_start = 0
+    rel_slope_now = 0.0
     step = start_step
     for step in range(start_step + 1, steps_total + 1):
         if stop_event is not None and stop_event.is_set():
@@ -798,6 +872,7 @@ def train_model(
             group["lr"] = lr
 
         while True:
+            grad_norm: Optional[float] = None
             try:
                 attention_mask = None
                 if train_sampler is not None:
@@ -819,9 +894,12 @@ def train_model(
                 scaler.scale(loss).backward()
                 if cfg.grad_clip > 0:
                     scaler.unscale_(optimizer)
-                    torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip)
+                    grad_norm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip))
                 scaler.step(optimizer)
                 scaler.update()
+                batch_tokens = int(x.numel())
+                tokens_seen += batch_tokens
+                tokens_since_start += batch_tokens
                 break
             except torch.cuda.OutOfMemoryError:
                 if device.type != "cuda" or batch_size <= 1:
@@ -849,6 +927,7 @@ def train_model(
                 loss_slope_ema = lr_ema_alpha * delta_ema + (1.0 - lr_ema_alpha) * loss_slope_ema
                 if step > warmup:
                     rel_slope = loss_slope_ema / max(loss_ema, 1e-6)
+                    rel_slope_now = rel_slope
                     if rel_slope > -lr_stagnation_threshold:
                         stagnation_steps += 1
                     else:
@@ -887,10 +966,18 @@ def train_model(
             _log(state, f"Early-Checkpoint nach Step 1 gespeichert ({log_label}): Generator ist ab jetzt nutzbar.")
         if step % cfg.log_interval == 0 or step == 1:
             avg = float(np.mean(running_loss[-cfg.log_interval :]))
+            tok_s = tokens_since_start / max(elapsed - elapsed_base, 1e-6)
+            stale_limit = convergence_patience if convergence_stop else max(1, cfg.patience)
             _log(
                 state,
                 f"{log_label}: step {step}/{steps_total} "
-                f"loss={avg:.4f} lr={lr:.2e} elapsed={elapsed:.1f}s",
+                f"loss={loss_value:.4f} avg{cfg.log_interval}={avg:.4f} "
+                f"ema={loss_ema if loss_ema is not None else float('nan'):.4f} "
+                f"slope_rel={rel_slope_now:.2e} lr={lr:.2e} "
+                f"grad={grad_norm if grad_norm is not None else float('nan'):.3f} "
+                f"tok/s={tok_s:.0f} tokens={tokens_seen} "
+                f"best_val={best_val if math.isfinite(best_val) else float('nan'):.4f} "
+                f"stale={stale}/{stale_limit} elapsed={elapsed:.1f}s",
             )
         _set_state(
             state,
@@ -973,8 +1060,12 @@ def train_model(
             history.append(entry)
             _log(
                 state,
-                f"Eval: step {step} train={train_avg:.4f} "
-                f"{'val' if have_val else 'train-eval'}={val_loss:.4f}",
+                f"Eval: step {step} train_avg={train_avg:.4f} "
+                f"{'val' if have_val else 'train-eval'}={val_loss:.4f} "
+                f"val_ppl={math.exp(val_loss) if math.isfinite(val_loss) and val_loss < 50 else float('nan'):.2f} "
+                f"best_val={best_val if math.isfinite(best_val) else float('nan'):.4f} "
+                f"best_step={best_step} lr={lr:.2e} stale_before={stale} "
+                f"val_slope_rel={val_slope_ema / max(val_ema, 1e-6) if val_ema else 0.0:.2e}",
             )
             _set_state(
                 state,
@@ -1087,8 +1178,13 @@ def train_model(
     )
     _log(
         state,
-        f"{log_label}: fertig nach {step} Schritten, bestes Modell step {best_step}, "
-        f"loss={best_val:.4f}.",
+        f"{log_label}: fertig nach {step}/{steps_total} Schritten — "
+        f"best_step={best_step}, best_val={best_val:.5f}, "
+        f"last_val={last_val if last_val is not None else float('nan'):.5f}, "
+        f"final_lr={lr_current:.2e}, lr_reductions={lr_reductions}, "
+        f"signifikante_verbesserungen={significant_improvements}, "
+        f"converged={converged}, stopped_early={stopped_early}, stopped={stopped}, "
+        f"tokens={tokens_seen}, elapsed={elapsed_now():.1f}s.",
     )
     return summary
 

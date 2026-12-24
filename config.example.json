@@ -13,7 +13,7 @@
     ],
     "download": true,
     "val_fraction": 0.08,
-    "split_mode": "contiguous",
+    "split_mode": "random",
     "min_paragraph_chars": 20,
     "max_chars": 0,
     "spotlight_text": "Der Mensch ist ein Seil,",
@@ -34,7 +34,7 @@
     "n_heads": 4,
     "d_model": 128,
     "d_ff": 512,
-    "dropout": 0.0,
+    "dropout": 0.15,
     "tie_weights": true,
     "init_std": 0.02
   },
@@ -48,14 +48,14 @@
     "qa_val_fraction": 0.1,
     "eval_interval": 100,
     "eval_batches": 10,
-    "learning_rate": 0.0025,
-    "weight_decay": 0.001,
+    "learning_rate": 0.0015,
+    "weight_decay": 0.03,
     "warmup_steps": 100,
     "grad_clip": 1.0,
     "patience": 0,
     "num_threads": 2,
     "log_interval": 20,
-    "checkpoint_selection": "last",
+    "checkpoint_selection": "best",
     "quick": false,
     "seed": 42
   },
@@ -124,7 +124,7 @@
     "p_cell_empty": 1.0
   },
   "live": {
-    "enabled": true,
+    "enabled": false,
     "sample_tokens": 3000,
     "auto_every_checkpoint": 1,
     "include_val": true,
@@ -154,5 +154,5 @@
     "port": 8765,
     "open_browser": true
   },
-  "_revision": 7
+  "_revision": 8
 }

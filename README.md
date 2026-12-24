@@ -314,8 +314,9 @@ relevanten URLs stehen in `config.example.json` unter `data.urls`.
   `data.spotlight_repeats`). Das stellt sicher, dass das Default-Modell den
   Beispielsatz vervollständigen kann. Die Feature-Space-Aktivierungen werden
   weiterhin auf dem Originaltext berechnet, nicht auf den Wiederholungen.
-- Standard-Holdout: 8% der Paragraphen, zusammenhängend am Ende des Buchs.
-- `split_mode = "random"` hält zufällige Paragraphen zurück.
+- Standard-Holdout: 8% der Paragraphen, zufällig über das Buch verteilt
+  (`split_mode = "random"`), damit Val-Loss und Train-Loss vergleichbar bleiben.
+- `split_mode = "contiguous"` hält den Schluss des Buchs zurück.
 - `split_mode = "none"` trainiert alles; dann gibt es keine Holdout-Kalibrierung.
 - Der Tokenizer wird nur auf den Train-Paragraphen trainiert, damit das
   Holdout nicht über das Vokabular beeinflusst wird.
@@ -334,12 +335,16 @@ Default (CPU-tauglich, aber auf Memorieren des Beispielsatzes ausgelegt):
 - Kontext 160 Tokens
 - BPE-Vokabular 2048
 - Batch 24, 3500 Schritte, AdamW, Cosine-Schedule
-- Lernrate `2.5e-3`, Warmup 100, Weight Decay `1e-3` (deutlich schnelleres
-  Lernen als die alten `3e-4`-Defaults)
+- Lernrate `1.5e-3`, Warmup 100, Weight Decay `0.03` – schnelleres Lernen als
+  die alten `3e-4`-Defaults, aber mit Regularisierung gegen Overfitting
+- `dropout = 0.15` in Attention, MLP und Residualverbindungen
 - `num_threads = 2` (auf 2-Kern-CPUs oft schneller als 4 Threads)
-- Dropout 0.0, `patience = 0` (kein vorzeitiges Early Stopping)
-- Aktives Checkpoint: `last` (das fertig trainierte Modell; `best` ist weiter
-  über die Modellbibliothek ladbar)
+- `patience = 0` (kein vorzeitiges Early Stopping)
+- Aktives Checkpoint: `best` (das Modell mit dem besten Val-Loss; `last` ist
+  weiter über die Modellbibliothek ladbar)
+- **Live-Feature-Space standardmäßig aus** (`live.enabled = false`): Aktivierungen,
+  Cluster, Metriken und Voronoi werden erst einmal am Ende auf allen Daten
+  berechnet, nicht nach jedem Trainings-Checkpoint.
 - Val-Anteil 8%
 
 Diese Defaults sind bewusst größer als der frühere Mini-Smoke-Test. Ziel ist,

@@ -47,10 +47,11 @@ class MLP(nn.Module):
         super().__init__()
         self.fc1 = nn.Linear(cfg.d_model, cfg.d_ff, bias=False)
         self.fc2 = nn.Linear(cfg.d_ff, cfg.d_model, bias=False)
+        self.drop = nn.Dropout(cfg.dropout)
 
     def forward(self, x: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
-        hidden = F.gelu(self.fc1(x))
-        out = self.fc2(hidden)
+        hidden = self.drop(F.gelu(self.fc1(x)))
+        out = self.drop(self.fc2(hidden))
         return hidden, out
 
 
@@ -59,16 +60,18 @@ class Block(nn.Module):
         super().__init__()
         self.ln1 = nn.LayerNorm(cfg.d_model)
         self.attn = CausalSelfAttention(cfg)
+        self.drop_attn = nn.Dropout(cfg.dropout)
         self.ln2 = nn.LayerNorm(cfg.d_model)
         self.mlp = MLP(cfg)
+        self.drop_mlp = nn.Dropout(cfg.dropout)
 
     def forward(
         self, x: torch.Tensor, return_activations: bool = False
     ) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
         attn_out = self.attn(self.ln1(x))
-        x = x + attn_out
+        x = x + self.drop_attn(attn_out)
         mlp_hidden, mlp_out = self.mlp(self.ln2(x))
-        x = x + mlp_out
+        x = x + self.drop_mlp(mlp_out)
         parts = {
             "attn_out": attn_out,
             "mlp_hidden": mlp_hidden,

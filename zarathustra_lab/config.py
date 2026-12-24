@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Type, TypeVar, get_type_hints
 
 
-CONFIG_REVISION = 7
+CONFIG_REVISION = 8
 
 GUTENBERG_URLS = [
     "https://gutenberg.pglaf.org/7/2/0/7205/7205-0.txt",
@@ -30,7 +30,7 @@ class DataConfig:
     urls: List[str] = field(default_factory=lambda: list(GUTENBERG_URLS))
     download: bool = True
     val_fraction: float = 0.08
-    split_mode: str = "contiguous"  # contiguous | random | none
+    split_mode: str = "random"  # contiguous | random | none
     min_paragraph_chars: int = 20
     max_chars: int = 0  # 0 = use the whole cleaned text
     spotlight_text: str = "Der Mensch ist ein Seil,"
@@ -54,7 +54,7 @@ class ModelConfig:
     n_heads: int = 4
     d_model: int = 128
     d_ff: int = 512
-    dropout: float = 0.0
+    dropout: float = 0.15
     tie_weights: bool = True
     init_std: float = 0.02
 
@@ -70,14 +70,14 @@ class TrainConfig:
     qa_val_fraction: float = 0.1
     eval_interval: int = 100
     eval_batches: int = 10
-    learning_rate: float = 2.5e-3
-    weight_decay: float = 1e-3
+    learning_rate: float = 1.5e-3
+    weight_decay: float = 3e-2
     warmup_steps: int = 100
     grad_clip: float = 1.0
     patience: int = 0
     num_threads: int = 2
     log_interval: int = 20
-    checkpoint_selection: str = "last"  # best | last
+    checkpoint_selection: str = "best"  # best | last
     quick: bool = False
     seed: int = 42
 
@@ -143,7 +143,7 @@ class VoronoiConfig:
 
 @dataclass
 class LiveConfig:
-    enabled: bool = True
+    enabled: bool = False
     sample_tokens: int = 3000
     auto_every_checkpoint: int = 1
     include_val: bool = True

@@ -11,7 +11,14 @@ import torch
 
 from .config import Config
 from .model import TinyGPT, load_model, save_model
-from .utils import auto_batch_plan, ensure_dir, now_iso, set_seed, write_json
+from .utils import (
+    auto_batch_plan,
+    configure_device_backend,
+    ensure_dir,
+    now_iso,
+    set_seed,
+    write_json,
+)
 
 
 def _ids_tensor(ids: Sequence[int] | np.ndarray) -> torch.Tensor:
@@ -95,6 +102,7 @@ def train_model(
 ) -> Dict[str, Any]:
     cfg = config.train
     run_dir = ensure_dir(config.data.run_dir)
+    configure_device_backend(device)
     set_seed(cfg.seed)
     if cfg.num_threads > 0 and device.type == "cpu":
         torch.set_num_threads(cfg.num_threads)
@@ -171,7 +179,13 @@ def train_model(
         return learning_rate_base * (0.05 + 0.95 * 0.5 * (1.0 + math.cos(math.pi * progress)))
 
     use_amp = device.type == "cuda"
-    scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
+    amp_dtype = None
+    if use_amp:
+        try:
+            amp_dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+        except Exception:
+            amp_dtype = torch.float16
+    scaler = torch.amp.GradScaler("cuda", enabled=use_amp and amp_dtype == torch.float16)
     model.to(device)
     model.train()
 
@@ -340,7 +354,7 @@ def train_model(
             train_t, batch_size, config.model.context_length, device, gen
         )
         optimizer.zero_grad(set_to_none=True)
-        with torch.amp.autocast("cuda", enabled=use_amp):
+        with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_amp):
             _, loss = model(x, targets=y)
         if loss is None:
             raise RuntimeError("Modell lieferte keinen Loss.")

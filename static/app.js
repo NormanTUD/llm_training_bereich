@@ -565,7 +565,8 @@ const HP_SCHEMA = [
       { path: "train.batch_size", label: "Batchsize (Fallback/fix)", type: "int", min: 1 },
       { path: "train.auto_batch_size", label: "Batch auto aus RAM", type: "bool", help: "setzt Batchsize automatisch aus RAM-Budget" },
       { path: "train.batch_ram_fraction", label: "RAM-Anteil (0.7 = 70%)", type: "float", min: 0.05, max: 0.95, step: 0.05, help: "max. Anteil des physischen RAMs; Swap wird abgezogen" },
-      { path: "train.batch_size_max", label: "Max. Batch (auto)", type: "int", min: 1, help: "Obergrenze für die RAM-Automatik" },
+      { path: "train.gpu_memory_fraction", label: "GPU-VRAM-Anteil (0.8 = 80%)", type: "float", min: 0.1, max: 0.95, step: 0.05, help: "Zielauslastung des freien GPU-Speichers" },
+      { path: "train.batch_size_max", label: "Max. Batch (auto)", type: "int", min: 1, help: "Obergrenze für die Auto-Batch-Größe" },
       { path: "train.max_steps", label: "Max. Steps", type: "int", min: 1 },
       { path: "train.eval_interval", label: "Eval-Intervall", type: "int", min: 1, help: "Checkpoint-Intervall" },
       { path: "train.eval_batches", label: "Eval-Batches", type: "int", min: 1 },
@@ -846,6 +847,7 @@ function validateDraft() {
   req(num("train.batch_size") >= 1, "train.batch_size", "Batchsize muss >= 1 sein.");
   req(num("train.batch_size_max") >= 1, "train.batch_size_max", "Max. Batch muss >= 1 sein.");
   req(num("train.batch_ram_fraction") >= 0.05 && num("train.batch_ram_fraction") <= 0.95, "train.batch_ram_fraction", "RAM-Anteil muss in [0.05, 0.95] liegen.");
+  req(num("train.gpu_memory_fraction") >= 0.1 && num("train.gpu_memory_fraction") <= 0.95, "train.gpu_memory_fraction", "GPU-VRAM-Anteil muss in [0.1, 0.95] liegen.");
   req(num("train.max_steps") >= 1, "train.max_steps", "Max. Steps muss >= 1 sein.");
   req(num("train.eval_interval") >= 1, "train.eval_interval", "Eval-Intervall muss >= 1 sein.");
   req(num("train.eval_batches") >= 1, "train.eval_batches", "Eval-Batches muss >= 1 sein.");
@@ -1236,7 +1238,18 @@ function renderHomeStatus(st) {
   }
   if ($("homeBatchHint")) {
     const hint = $("homeBatchHint");
-    if (bp.ram_total_bytes > 0) {
+    if (bp.device_type === "cuda" && bp.gpu_available) {
+      const pct = Math.round(100 * (bp.gpu_memory_fraction || 0.8));
+      hint.textContent =
+        `GPU: ${bp.gpu_name || "CUDA"} · Budget ${fmtBytes(bp.usable_bytes)} · ` +
+        `${pct}% von ${fmtBytes(bp.gpu_free_bytes)} frei (${fmtBytes(bp.gpu_total_bytes)} gesamt)`;
+      hint.title =
+        `GPU-VRAM frei: ${fmtBytes(bp.gpu_free_bytes)} · benutzt: ${fmtBytes(bp.gpu_used_bytes)} · ` +
+        `Ziel: ${pct}% · Modell+Optimizer: ${fmtBytes(bp.model_and_optimizer_bytes)} · ` +
+        `pro Sample: ${fmtBytes(bp.activation_bytes_per_sample)} · ` +
+        `geschätzt für Batch: ${fmtBytes(bp.batch_memory_estimate_bytes)} · ` +
+        `Limit-Faktor: ${bp.limiting_factor} · AMP: ${bp.gpu_bf16 ? "bf16" : "fp16"}`;
+    } else if (bp.ram_total_bytes > 0) {
       const pct = Math.round(100 * (bp.batch_ram_fraction || 0.7));
       hint.textContent =
         `Budget ${fmtBytes(bp.usable_bytes)} · ${pct}% von ${fmtBytes(bp.ram_total_bytes)} RAM · ` +
@@ -1450,8 +1463,11 @@ function renderStatus(st) {
     ["Laufzeit", fmtDuration(st.elapsed)],
     ["Artefakte", `${art.files?.length ?? 0} Dateien · ${art.total_size_human || fmtBytes(art.total_size || 0)}`],
     ["Batch", st.batch_plan
-      ? `${st.extra?.batch_size ?? st.batch_plan.batch_size}${st.batch_plan.auto ? " (auto)" : " (fix)"} · Budget ${fmtBytes(st.batch_plan.usable_bytes)} von ${fmtBytes(st.batch_plan.ram_total_bytes)} RAM`
+      ? `${st.extra?.batch_size ?? st.batch_plan.batch_size}${st.batch_plan.auto ? " (auto)" : " (fix)"} · Budget ${fmtBytes(st.batch_plan.usable_bytes)} von ${st.batch_plan.gpu_available ? fmtBytes(st.batch_plan.gpu_total_bytes) + " VRAM" : fmtBytes(st.batch_plan.ram_total_bytes) + " RAM"}`
       : "–"],
+    ["GPU", st.gpu?.available
+      ? `${st.gpu.name} · ${fmtBytes(st.gpu.free_bytes)} frei / ${fmtBytes(st.gpu.total_bytes)}`
+      : (st.device === "cpu" ? "keine GPU verfügbar (CPU)" : String(st.device || "–"))],
     ["Korpus", ds.words ? `${ds.words.toLocaleString("de-DE")} Wörter · ${ds.n_paragraphs} Paragraphen` : "–"],
     ["Fehler", st.error ? "ja (siehe Log)" : "nein"],
   ];

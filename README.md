@@ -347,6 +347,17 @@ Wichtig: Bei `contiguous` ist der Holdout der Schluss des Buchs. Das ist
 absichtlich konservativ, kann aber thematisch anders sein als der Anfang.
 
 
+### GPU automatisch nutzen
+
+`train.device = "auto"` prüft CUDA mit einem echten Mini-Tensor-Test und wählt
+bei verfügbarer GPU automatisch `cuda` (Fallback: MPS/CPU). Auf CUDA werden
+automatisch `bfloat16` (falls unterstützt) oder `float16`-Autocast, TF32 und
+`cudnn.benchmark` aktiviert. Die Auto-Batch-Größe nutzt bei GPU den freien
+VRAM als Budget und zielt mit `train.gpu_memory_fraction = 0.8` auf ca. 80 %
+des verfügbaren GPU-Speichers (gedeckelt durch `train.batch_size_max`). Die
+Startseite zeigt GPU-Name, VRAM-Budget und Batch-Größe; ohne GPU läuft alles
+mit der RAM-basierten Planung auf CPU weiter.
+
 ### Automatische Batch-Größe aus RAM
 
 Mit `train.auto_batch_size = true` (Default) wird die Batch-Größe vor jedem
@@ -978,7 +989,8 @@ Wichtige Felder:
 | `train.batch_size` | Batchsize (Fallback bzw. fix) |
 | `train.auto_batch_size` | Batchsize automatisch aus RAM berechnen |
 | `train.batch_ram_fraction` | RAM-Anteil für Auto-Batch (Default 0.7 = 70 %) |
-| `train.batch_size_max` | Obergrenze für Auto-Batch (Default 256) |
+| `train.batch_size_max` | Obergrenze für Auto-Batch (Default 512) |
+| `train.gpu_memory_fraction` | Ziel-VRAM-Anteil auf GPU (Default 0.8 = 80 %) |
 | `train.device` | `auto`, `cpu`, `cuda`, `mps` |
 | `activations.spaces` | zu extrahierende Spaces |
 | `activations.mlp_mode` | `hidden` oder `out` |

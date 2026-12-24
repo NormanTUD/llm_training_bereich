@@ -42,7 +42,7 @@
     "device": "auto",
     "batch_size": 24,
     "auto_batch_size": true,
-    "batch_size_max": 256,
+    "batch_size_max": 512,
     "batch_ram_fraction": 0.7,
     "max_steps": 3500,
     "qa_enabled": true,
@@ -68,7 +68,8 @@
     "autosave": true,
     "autosave_interval": 50,
     "quick": false,
-    "seed": 42
+    "seed": 42,
+    "gpu_memory_fraction": 0.8
   },
   "activations": {
     "spaces": [
@@ -165,5 +166,5 @@
     "port": 8765,
     "open_browser": true
   },
-  "_revision": 12
+  "_revision": 13
 }

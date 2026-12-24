@@ -66,9 +66,11 @@ from .voronoi import VoronoiAnalyzer, build_voronoi_layer
 from .utils import (
     StopRequested,
     auto_batch_plan,
+    configure_device_backend,
     ensure_dir,
     format_bytes,
     get_device,
+    read_gpu_memory,
     jsonable,
     now_iso,
     read_json,
@@ -243,6 +245,7 @@ class Runtime:
         self.stopped = False
         self.stop_requested = False
         self.device = get_device(config.train.device)
+        configure_device_backend(self.device)
         self.tokenizer = None
         self.token_data: Optional[Dict[str, Any]] = None
         self.model = None
@@ -988,6 +991,15 @@ class Runtime:
             ensure_dir(self.run_dir)
             self.state.log_path = self.run_dir / "pipeline.log"
             cfg.save(self.run_dir / "config.json")
+            if self.device.type == "cuda":
+                gpu = read_gpu_memory()
+                self.state.log(
+                    f"Device: CUDA ({gpu.get('name') or 'GPU'}, "
+                    f"{format_bytes(gpu.get('free_bytes', 0))} frei / "
+                    f"{format_bytes(gpu.get('total_bytes', 0))} gesamt)"
+                )
+            else:
+                self.state.log(f"Device: {self.device}")
 
             self.state.set_stage("data", "Daten laden ...", 0.0)
             dataset = ensure_dataset(cfg, log=self.state.log, refresh=refresh_data)
@@ -2069,6 +2081,7 @@ class Runtime:
         pre_summary = _stage_summary("training_history.json")
         post_summary = _stage_summary("qa_training_history.json")
         snap["batch_plan"] = auto_batch_plan(self.config)
+        snap["gpu"] = read_gpu_memory()
         snap["training_stage"] = self.state.extra.get("training_stage")
         snap["training_stages"] = {
             "pretrain_ready": bool(

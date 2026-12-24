@@ -34,22 +34,101 @@ def set_seed(seed: int) -> None:
         pass
 
 
+def _cuda_usable(torch_mod) -> bool:
+    try:
+        if not torch_mod.cuda.is_available() or torch_mod.cuda.device_count() < 1:
+            return False
+        torch_mod.cuda.init()
+        probe = torch_mod.zeros(1, device="cuda")
+        probe = probe + 1
+        torch_mod.cuda.synchronize()
+        del probe
+        return True
+    except Exception:
+        return False
+
+
+def _mps_usable(torch_mod) -> bool:
+    try:
+        mps = getattr(torch_mod.backends, "mps", None)
+        return bool(mps and mps.is_available())
+    except Exception:
+        return False
+
+
 def get_device(preference: str = "auto"):
     import torch
 
     if preference == "cpu":
         return torch.device("cpu")
     if preference == "cuda":
-        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        return torch.device("cuda" if _cuda_usable(torch) else "cpu")
     if preference == "mps":
-        return torch.device(
-            "mps" if getattr(torch.backends, "mps", None) and torch.backends.mps.is_available() else "cpu"
-        )
-    if torch.cuda.is_available():
+        return torch.device("mps" if _mps_usable(torch) else "cpu")
+    if _cuda_usable(torch):
         return torch.device("cuda")
-    if getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
+    if _mps_usable(torch):
         return torch.device("mps")
     return torch.device("cpu")
+
+
+def configure_device_backend(device) -> None:
+    """Enable fast CUDA/CPU backends safely for the selected device."""
+    try:
+        import torch
+
+        if device.type == "cuda":
+            torch.backends.cudnn.benchmark = True
+            torch.backends.cudnn.deterministic = False
+            if hasattr(torch.backends.cuda, "matmul"):
+                torch.backends.cuda.matmul.allow_tf32 = True
+            torch.backends.cudnn.allow_tf32 = True
+            try:
+                torch.set_float32_matmul_precision("high")
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
+def read_gpu_memory() -> Dict[str, Any]:
+    info: Dict[str, Any] = {
+        "available": False,
+        "name": None,
+        "device_index": None,
+        "device_count": 0,
+        "total_bytes": 0,
+        "free_bytes": 0,
+        "used_bytes": 0,
+        "cu_major": None,
+        "cu_minor": None,
+        "bf16": False,
+    }
+    try:
+        import torch
+
+        if not torch.cuda.is_available() or torch.cuda.device_count() < 1:
+            return info
+        idx = int(torch.cuda.current_device())
+        props = torch.cuda.get_device_properties(idx)
+        free, total = torch.cuda.mem_get_info(idx)
+        info.update(
+            {
+                "available": True,
+                "name": torch.cuda.get_device_name(idx),
+                "device_index": idx,
+                "device_count": int(torch.cuda.device_count()),
+                "total_bytes": int(total),
+                "free_bytes": int(free),
+                "used_bytes": int(max(0, total - free)),
+                "cu_major": int(getattr(props, "major", 0)),
+                "cu_minor": int(getattr(props, "minor", 0)),
+                "bf16": bool(getattr(torch.cuda, "is_bf16_supported", lambda: False)()),
+            }
+        )
+    except Exception:
+        pass
+    return info
 
 
 def jsonable(value: Any) -> Any:
@@ -274,36 +353,58 @@ def auto_batch_plan(config: Any) -> Dict[str, Any]:
     layers = int(mcfg.n_layers)
     heads = int(mcfg.n_heads)
     per_token_layer = (6 * d + 2 * ff + heads * ctx) * 4
-    activation_per_sample = int(
-        ctx * (layers * per_token_layer + vocab * 4 + 4 * d * 4) * 2
-    )
-    activation_per_sample = max(1, activation_per_sample)
+    base_activation = int(ctx * (layers * per_token_layer + vocab * 4 + 4 * d * 4))
+    cpu_activation_per_sample = max(1, base_activation * 2)
+    gpu_activation_per_sample = max(1, int(base_activation * 1.25))
 
     total = int(mem["ram_total_bytes"])
     available = int(mem["ram_available_bytes"])
     swap_used = int(mem["swap_used_bytes"])
     rss = int(mem["process_rss_bytes"])
+    ram_cap = int(total * fraction) if total > 0 else 0
+    physical_free_no_swap = max(0, available - swap_used) if total > 0 else 0
+    usable = min(max(0, ram_cap - rss), physical_free_no_swap) if total > 0 else 0
+    by_ram = int(max(0, usable - param_bytes) // cpu_activation_per_sample) if total > 0 else 0
 
-    if total > 0:
-        ram_cap = int(total * fraction)
-        physical_free_no_swap = max(0, available - swap_used)
-        total_cap_minus_process = max(0, ram_cap - rss)
-        usable = min(total_cap_minus_process, physical_free_no_swap)
-        available_for_batch = max(0, usable - param_bytes)
-        by_ram = int(available_for_batch // activation_per_sample)
+    device_pref = str(getattr(tcfg, "device", "auto"))
+    gpu = read_gpu_memory() if device_pref in {"auto", "cuda"} else {"available": False}
+    gpu_available = bool(gpu.get("available")) and device_pref in {"auto", "cuda"}
+    gpu_fraction = float(getattr(tcfg, "gpu_memory_fraction", 0.8))
+
+    if gpu_available:
+        device_type = "cuda"
+        gpu_total = int(gpu.get("total_bytes", 0))
+        gpu_free = int(gpu.get("free_bytes", 0))
+        # Target ~80% of currently free VRAM (and never more than total*fraction).
+        usable_gpu = int(min(gpu_total, gpu_free) * gpu_fraction)
+        available_for_batch = max(0, usable_gpu - param_bytes)
+        by_mem = int(available_for_batch // gpu_activation_per_sample)
+        activation_per_sample = gpu_activation_per_sample
+        usable_for_display = usable_gpu
         if auto:
-            batch_size = max(1, min(by_ram, max_batch))
-            limiting = "max_batch" if by_ram > max_batch else "ram"
+            batch_size = max(1, min(by_mem, max_batch))
+            limiting = "max_batch" if by_mem > max_batch else "gpu_vram"
         else:
             batch_size = configured
             limiting = "fixed"
     else:
-        ram_cap = 0
-        physical_free_no_swap = 0
-        usable = 0
-        by_ram = 0
-        batch_size = configured if not auto else max(1, min(configured, max_batch))
-        limiting = "unbekannt"
+        device_type = "cpu"
+        gpu_total = int(gpu.get("total_bytes", 0))
+        gpu_free = int(gpu.get("free_bytes", 0))
+        usable_gpu = 0
+        by_mem = by_ram
+        activation_per_sample = cpu_activation_per_sample
+        usable_for_display = usable
+        if total > 0:
+            if auto:
+                batch_size = max(1, min(by_ram, max_batch))
+                limiting = "max_batch" if by_ram > max_batch else "ram"
+            else:
+                batch_size = configured
+                limiting = "fixed"
+        else:
+            batch_size = configured if not auto else max(1, min(configured, max_batch))
+            limiting = "unbekannt"
 
     return {
         "auto": auto,
@@ -311,6 +412,15 @@ def auto_batch_plan(config: Any) -> Dict[str, Any]:
         "configured_batch_size": configured,
         "max_batch_size": max_batch,
         "batch_ram_fraction": fraction,
+        "gpu_memory_fraction": gpu_fraction,
+        "device_type": device_type,
+        "gpu_available": bool(gpu_available),
+        "gpu_name": gpu.get("name"),
+        "gpu_total_bytes": gpu_total,
+        "gpu_free_bytes": gpu_free,
+        "gpu_used_bytes": int(gpu.get("used_bytes", 0)),
+        "gpu_usable_bytes": int(usable_gpu),
+        "gpu_bf16": bool(gpu.get("bf16")),
         "ram_total_bytes": total,
         "ram_available_bytes": available,
         "swap_total_bytes": int(mem["swap_total_bytes"]),
@@ -319,13 +429,14 @@ def auto_batch_plan(config: Any) -> Dict[str, Any]:
         "process_rss_bytes": rss,
         "ram_cap_bytes": int(ram_cap),
         "physical_free_no_swap_bytes": int(physical_free_no_swap),
-        "usable_bytes": int(usable),
+        "usable_bytes": int(usable_for_display),
         "model_parameter_count": int(params),
         "model_and_optimizer_bytes": int(param_bytes),
         "activation_bytes_per_sample": int(activation_per_sample),
         "batch_memory_estimate_bytes": int(param_bytes + batch_size * activation_per_sample),
         "by_ram_batch_size": int(by_ram),
+        "by_memory_batch_size": int(by_mem),
         "limiting_factor": limiting,
-        "safety_factor": 2.0,
+        "safety_factor": 1.25 if device_type == "cuda" else 2.0,
     }
 

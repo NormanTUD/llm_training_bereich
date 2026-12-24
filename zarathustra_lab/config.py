@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Type, TypeVar, get_type_hints
 
 
-CONFIG_REVISION = 12
+CONFIG_REVISION = 13
 
 GUTENBERG_URLS = [
     "https://gutenberg.pglaf.org/7/2/0/7205/7205-0.txt",
@@ -64,8 +64,9 @@ class TrainConfig:
     device: str = "auto"  # auto | cpu | cuda | mps
     batch_size: int = 24
     auto_batch_size: bool = True
-    batch_size_max: int = 256
+    batch_size_max: int = 512
     batch_ram_fraction: float = 0.7
+    gpu_memory_fraction: float = 0.8
     max_steps: int = 3500
     qa_enabled: bool = True
     qa_max_steps: int = 1500
@@ -328,6 +329,8 @@ class Config:
             raise ValueError("train.batch_size_max muss >= 1 sein.")
         if not (0.05 <= tr.batch_ram_fraction <= 0.95):
             raise ValueError("train.batch_ram_fraction muss in [0.05, 0.95] liegen.")
+        if not (0.1 <= tr.gpu_memory_fraction <= 0.95):
+            raise ValueError("train.gpu_memory_fraction muss in [0.1, 0.95] liegen.")
         if tr.qa_max_steps < 1:
             raise ValueError("train.qa_max_steps muss >= 1 sein.")
         if not (0.0 < tr.lr_min_factor <= 1.0):

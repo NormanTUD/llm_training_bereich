@@ -1,0 +1,17 @@
+[project]
+name = "zarathustra-feature-space-lab"
+version = "0.2.0"
+description = "Mini-LLM auf Zarathustra mit getrenntem Pre-/Post-Training, Autosave, QA und Feature-Space-Analyse"
+requires-python = ">=3.11"
+dependencies = [
+  "torch>=2.4",
+  "numpy>=1.26",
+  "tokenizers>=0.15",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]

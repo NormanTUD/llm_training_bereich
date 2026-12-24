@@ -226,3 +226,5 @@ __marimo__/
 data/
 runs/
 config.local.json
+
+zara_*

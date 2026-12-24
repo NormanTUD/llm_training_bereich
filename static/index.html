@@ -380,6 +380,22 @@
           <button id="btnRetrainConfig" class="btn danger">Config speichern &amp; neu trainieren</button>
         </div>
       </div>
+      <div class="controls compact">
+        <label>Preset
+          <select id="configPreset">
+            <option value="cpu_balanced">CPU ausgewogen</option>
+            <option value="quick">Schnell testen</option>
+            <option value="gpu">GPU-Modus</option>
+            <option value="quality">Maximale Qualität</option>
+          </select>
+        </label>
+        <button id="btnApplyPreset" class="btn small">Preset laden</button>
+        <button id="btnExportConfig" class="btn small ghost">Config exportieren</button>
+        <label class="btn small ghost" style="flex-direction:row;align-items:center;text-transform:none;letter-spacing:0;padding:8px 12px;cursor:pointer">
+          Config importieren
+          <input id="importConfigFile" type="file" accept="application/json,.json" style="display:none">
+        </label>
+      </div>
       <p class="hint">
         Alles ist als JSON editierbar: Modellgröße, Trainingsschritte, Val-Split,
         Aktivierungs-Spaces, Grid-Modus, n_bins, kNN-Stichproben, Metrik-Gewichte.
@@ -435,6 +451,20 @@
         <p class="hint">Klick auf eine Frage, um sie direkt an das Modell zu stellen.</p>
         <div id="qaSamples" class="qa-samples"></div>
       </div>
+    </div>
+    <div class="card">
+      <div class="card-head">
+        <h2>QA-Datensatz durchsuchen</h2>
+        <span class="hint" id="qaBrowserHint"></span>
+      </div>
+      <div class="controls compact">
+        <label>Suche <input id="qaSearchInput" type="text" placeholder="Stichwort in Frage/Antwort/Quelle"></label>
+        <label>Fragetyp <select id="qaKindSelect"><option value="">Alle</option></select></label>
+        <label>Stil <select id="qaStyleSelect"><option value="">Alle</option><option value="clean">clean</option><option value="noisy">noisy</option></select></label>
+        <button id="btnQaSearch" class="btn small">Suchen</button>
+        <button id="btnQaReset" class="btn small ghost">Zurücksetzen</button>
+      </div>
+      <div id="qaBrowserList" class="qa-samples" style="max-height:520px; margin-top:10px"></div>
     </div>
   </section>
 
@@ -1171,6 +1201,11 @@
       Loss-Kurve und alle Trainings-Metadaten. Du kannst exakt an der letzten Stelle
       weitertrainieren oder das Modell nur laden.
     </p>
+    <div class="controls compact" style="margin-top:12px">
+      <label>Zusätzliche Steps (0 = bis max_steps)
+        <input id="autosaveExtraSteps" type="number" min="0" value="0">
+      </label>
+    </div>
     <div class="row gap" style="margin-top:16px">
       <button id="btnAutosaveResume" class="btn primary">Wiederherstellen &amp; weiter trainieren</button>
       <button id="btnAutosaveLoad" class="btn">Nur Modell laden</button>

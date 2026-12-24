@@ -218,11 +218,32 @@ function toast(message, kind = "info") {
   setTimeout(() => el.remove(), 3200);
 }
 
+function getAuthToken() {
+  try {
+    const urlToken = new URLSearchParams(window.location.search).get("token");
+    if (urlToken) {
+      localStorage.setItem("zara_auth_token", urlToken);
+      return urlToken;
+    }
+    return localStorage.getItem("zara_auth_token") || "";
+  } catch (err) {
+    return "";
+  }
+}
+
 async function api(path, opts = {}) {
-  const res = await fetch(path, {
-    headers: { "Content-Type": "application/json" },
-    ...opts,
-  });
+  const { _authRetried, ...fetchOpts } = opts;
+  const token = getAuthToken();
+  const headers = { "Content-Type": "application/json", ...(fetchOpts.headers || {}) };
+  if (token) headers["X-Auth-Token"] = token;
+  const res = await fetch(path, { ...fetchOpts, headers });
+  if (res.status === 401 && !_authRetried) {
+    const entered = window.prompt("API-Token eingeben:");
+    if (entered) {
+      try { localStorage.setItem("zara_auth_token", entered.trim()); } catch (e) {}
+      return api(path, { ...opts, _authRetried: true });
+    }
+  }
   const text = await res.text();
   let data = null;
   try {
@@ -253,7 +274,10 @@ function initTabs() {
       $$(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tab}`));
       renderMath($(`tab-${tab}`));
       if (window.scrollY > 0) window.scrollTo({ top: 0, behavior: "smooth" });
-      if (tab === "qa") loadQaInfo();
+      if (tab === "qa") {
+        loadQaInfo();
+        loadQaBrowser();
+      }
       if (tab === "home") {
         loadQaInfo();
         if (S.status) renderHomeStatus(S.status);
@@ -474,6 +498,22 @@ function initControls() {
   if ($("btnFlowQa")) $("btnFlowQa").addEventListener("click", () => clickTab("qa"));
   if ($("btnRunsReload")) $("btnRunsReload").addEventListener("click", loadRuns);
   if ($("btnCompareRuns")) $("btnCompareRuns").addEventListener("click", renderRunComparison);
+  if ($("btnQaSearch")) $("btnQaSearch").addEventListener("click", () => loadQaBrowser(true));
+  if ($("btnQaReset")) $("btnQaReset").addEventListener("click", () => {
+    if ($("qaSearchInput")) $("qaSearchInput").value = "";
+    if ($("qaKindSelect")) $("qaKindSelect").value = "";
+    if ($("qaStyleSelect")) $("qaStyleSelect").value = "";
+    loadQaBrowser(true);
+  });
+  if ($("qaSearchInput")) $("qaSearchInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") loadQaBrowser(true);
+  });
+  ["qaKindSelect", "qaStyleSelect"].forEach((id) => {
+    if ($(id)) $(id).addEventListener("change", () => loadQaBrowser(true));
+  });
+  if ($("btnApplyPreset")) $("btnApplyPreset").addEventListener("click", applyConfigPreset);
+  if ($("btnExportConfig")) $("btnExportConfig").addEventListener("click", exportConfig);
+  if ($("importConfigFile")) $("importConfigFile").addEventListener("change", importConfig);
   if ($("btnUniverseBuild")) $("btnUniverseBuild").addEventListener("click", () => buildUniverse(true));
   if ($("btnUniverseReload")) $("btnUniverseReload").addEventListener("click", () => loadUniverse());
   ["universeBubbles", "universePaths", "universeLabels"].forEach((id) => {
@@ -1484,6 +1524,8 @@ function renderRunComparison() {
     ["QA Token-Accuracy", "qa_eval.token_accuracy", "pct"],
     ["QA Exact-Match", "qa_eval.exact_match", "pct"],
     ["QA Perplexity", "qa_eval.perplexity", "num"],
+    ["QA Acc noisy", "qa_eval.by_style.noisy.token_accuracy", "pct"],
+    ["QA Acc clean", "qa_eval.by_style.clean.token_accuracy", "pct"],
   ];
   const fmt = (v, kind) => {
     if (v == null) return "–";
@@ -1595,6 +1637,9 @@ function renderHomeStageCard(st, stageKey) {
     if (!isPre && summary.qa_eval) {
       kv.push(["QA Token-Acc", fmtPct(summary.qa_eval.token_accuracy)]);
       kv.push(["QA Exact-Match", fmtPct(summary.qa_eval.exact_match)]);
+      const bs = summary.qa_eval.by_style || {};
+      if (bs.clean) kv.push(["QA Acc clean", fmtPct(bs.clean.token_accuracy)]);
+      if (bs.noisy) kv.push(["QA Acc noisy", fmtPct(bs.noisy.token_accuracy)]);
     }
   } else {
     kv = [["Status", isPre ? "noch nicht trainiert" : (preReady ? "noch nicht trainiert" : "wartet auf Pre-Training")]];
@@ -4711,6 +4756,158 @@ function hideAutosaveModal() {
   if (m) m.classList.add("hidden");
 }
 
+async function loadQaBrowser(force = false) {
+  const wrap = $("qaBrowserList");
+  if (!wrap) return;
+  const params = new URLSearchParams();
+  params.set("limit", "60");
+  const q = ($("qaSearchInput")?.value || "").trim();
+  const kind = $("qaKindSelect")?.value || "";
+  const style = $("qaStyleSelect")?.value || "";
+  if (q) params.set("q", q);
+  if (kind) params.set("kind", kind);
+  if (style) params.set("style", style);
+  try {
+    const res = await api(`/api/qa?${params.toString()}`);
+    if ($("qaBrowserHint")) {
+      $("qaBrowserHint").textContent = `${res.filtered ?? res.count ?? 0} von ${res.count ?? 0} Treffern`;
+    }
+    const rows = res.samples || [];
+    if (!rows.length) {
+      wrap.innerHTML = `<p class="hint">Keine passenden Fragen gefunden.</p>`;
+      return;
+    }
+    wrap.innerHTML = rows.map((r, i) => `
+      <button class="qa-sample" data-index="${i}" title="Quelle: ${escapeHtml(String(r.source || "").slice(0, 300))}">
+        <span class="qa-sample-q">${escapeHtml(r.question || "")}</span>
+        <span class="small muted">→ ${escapeHtml(String(r.answer || "").slice(0, 140))}${String(r.answer || "").length > 140 ? "…" : ""}</span>
+        <span class="qa-sample-meta">${escapeHtml(r.kind || "frage")} · ${escapeHtml(r.question_style || "clean")} · Absatz ${r.paragraph_index != null ? Number(r.paragraph_index) + 1 : "?"}</span>
+      </button>`).join("");
+    $$(".qa-sample", wrap).forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const row = rows[Number(btn.dataset.index)];
+        if (!row) return;
+        if ($("qaQuestion")) $("qaQuestion").value = row.question;
+        runAsk();
+      });
+    });
+  } catch (err) {
+    wrap.innerHTML = `<p class="hint">${escapeHtml(String(err.message || err))}</p>`;
+  }
+}
+
+function deepMergeInto(dst, patch) {
+  Object.entries(patch || {}).forEach(([k, v]) => {
+    if (v && typeof v === "object" && !Array.isArray(v) && dst[k] && typeof dst[k] === "object" && !Array.isArray(dst[k])) {
+      deepMergeInto(dst[k], v);
+    } else {
+      dst[k] = Array.isArray(v) ? v.slice() : v;
+    }
+  });
+  return dst;
+}
+
+const CONFIG_PRESETS = {
+  cpu_balanced: {
+    model: { context_length: 160, n_layers: 4, n_heads: 4, d_model: 128, d_ff: 512, dropout: 0.15 },
+    train: {
+      auto_batch_size: true, batch_ram_fraction: 0.7, max_steps: 3500, qa_max_steps: 1500,
+      eval_interval: 100, learning_rate: 0.003, adaptive_lr: true, patience: 5,
+      epoch_sampler: true, autosave: true, autosave_interval: 50, num_threads: 2,
+    },
+    live: { enabled: false },
+  },
+  quick: {
+    data: { max_chars: 50000 },
+    tokenizer: { vocab_size: 1024 },
+    model: { context_length: 64, n_layers: 1, n_heads: 4, d_model: 64, d_ff: 128, dropout: 0.1 },
+    train: {
+      auto_batch_size: false, batch_size: 16, max_steps: 300, qa_max_steps: 250,
+      eval_interval: 50, learning_rate: 0.003, adaptive_lr: true, patience: 5,
+      epoch_sampler: true, autosave: true, autosave_interval: 25,
+    },
+    live: { enabled: false },
+  },
+  gpu: {
+    model: { context_length: 256, n_layers: 6, n_heads: 6, d_model: 192, d_ff: 768, dropout: 0.1 },
+    train: {
+      auto_batch_size: true, batch_size_max: 512, gpu_memory_fraction: 0.8,
+      max_steps: 6000, qa_max_steps: 2500, eval_interval: 150,
+      learning_rate: 0.003, adaptive_lr: true, patience: 5, epoch_sampler: true,
+      autosave: true, autosave_interval: 100,
+    },
+    live: { enabled: false },
+  },
+  quality: {
+    model: { context_length: 256, n_layers: 6, n_heads: 6, d_model: 192, d_ff: 768, dropout: 0.1 },
+    train: {
+      auto_batch_size: true, batch_size_max: 512, max_steps: 8000, qa_max_steps: 3000,
+      eval_interval: 150, learning_rate: 0.0025, adaptive_lr: true, patience: 6,
+      epoch_sampler: true, autosave: true, autosave_interval: 100,
+    },
+    live: { enabled: false },
+  },
+};
+
+function applyConfigPreset() {
+  const key = $("configPreset")?.value || "";
+  const preset = CONFIG_PRESETS[key];
+  if (!preset) return;
+  let base;
+  try {
+    base = JSON.parse($("configEditor").value);
+  } catch (err) {
+    base = deepClone(S.draftConfig || S.config || {});
+  }
+  deepMergeInto(base, preset);
+  S.draftConfig = base;
+  S.configDirty = true;
+  $("configEditor").value = JSON.stringify(base, null, 2);
+  renderHPForm();
+  const errors = validateDraft();
+  showHPErrors(errors);
+  toast(errors.length ? `Preset geladen (${key}) — bitte Fehler prüfen.` : `Preset geladen: ${key}. Config noch speichern/starten.`);
+}
+
+function exportConfig() {
+  let cfg;
+  try {
+    cfg = JSON.parse($("configEditor").value);
+  } catch (err) {
+    cfg = S.draftConfig || S.config || {};
+  }
+  const blob = new Blob([JSON.stringify(cfg, null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "zarathustra_config.json";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  toast("Config exportiert.");
+}
+
+function importConfig(ev) {
+  const file = ev.target?.files?.[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const cfg = JSON.parse(String(reader.result || ""));
+      S.draftConfig = cfg;
+      S.configDirty = true;
+      $("configEditor").value = JSON.stringify(cfg, null, 2);
+      renderHPForm();
+      const errors = validateDraft();
+      showHPErrors(errors);
+      toast(errors.length ? "Config importiert — bitte Fehler prüfen." : "Config importiert.");
+    } catch (err) {
+      toast(`Config-Import fehlgeschlagen: ${err.message || err}`, "error");
+    } finally {
+      ev.target.value = "";
+    }
+  };
+  reader.readAsText(file);
+}
+
 async function refreshGpuSmi() {
   if (S.gpuSmiLoading) return;
   S.gpuSmiLoading = true;
@@ -4782,6 +4979,9 @@ async function loadAutosavePrompt() {
     S.autosavePrompted = true;
     S.autosaveInfo = res.latest;
     const a = res.latest;
+    if ($("autosaveExtraSteps")) {
+      $("autosaveExtraSteps").value = (a.step != null && a.max_steps != null && Number(a.step) >= Number(a.max_steps)) ? 500 : 0;
+    }
     const stageLabel = a.stage === "posttrain" ? "Post-Training (Fragen/Antworten)" : "Pre-Training (Text)";
     const rows = [
       ["Stage", stageLabel],
@@ -4811,9 +5011,10 @@ async function handleAutosave(action) {
   }
   try {
     if (action === "resume") {
+      const extraSteps = Math.max(0, Number($("autosaveExtraSteps")?.value) || 0);
       const res = await api("/api/start", {
         method: "POST",
-        body: JSON.stringify({ action: "resume", stage: a.stage }),
+        body: JSON.stringify({ action: "resume", stage: a.stage, extra_steps: extraSteps }),
       });
       hideAutosaveModal();
       resetReadyViews();
@@ -4856,8 +5057,18 @@ async function loadQaInfo() {
         : "";
     }
     if ($("homeQaValue")) $("homeQaValue").textContent = `${Number(count).toLocaleString("de-DE")} Paare`;
+    const kindSel = $("qaKindSelect");
+    if (kindSel && kindSel.options.length <= 1 && res.kinds) {
+      Object.keys(res.kinds).sort().forEach((k) => {
+        const opt = document.createElement("option");
+        opt.value = k;
+        opt.textContent = `${k} (${res.kinds[k]})`;
+        kindSel.appendChild(opt);
+      });
+    }
     renderQaSamples();
     renderHomeSamples();
+    loadQaBrowser();
   } catch (err) {
     if ($("qaDatasetBadge")) $("qaDatasetBadge").textContent = "QA nicht verfügbar";
     if ($("qaSamples")) $("qaSamples").innerHTML = `<p class="hint">${escapeHtml(String(err.message || err))}</p>`;

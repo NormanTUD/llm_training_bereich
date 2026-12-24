@@ -354,6 +354,19 @@ def compute_metrics_artifacts(
 ) -> Dict[str, Any]:
     run_dir = ensure_dir(config.data.run_dir)
     metrics_dir = ensure_dir(run_dir / "metrics")
+    existing_index = read_json(metrics_dir / "index.json", default={})
+    if existing_index.get("fingerprint") == config.cluster_fingerprint():
+        missing = [
+            f"{spec['space']}_L{spec['layer']}.npz"
+            for spec in existing_index.get("specs", [])
+            if not (metrics_dir / f"{spec['space']}_L{spec['layer']}.npz").exists()
+        ]
+        overall_needed = bool(
+            existing_index.get("overall", {}).get("train", {}).get("n", 0)
+        )
+        if not missing and (not overall_needed or (metrics_dir / "overall.npz").exists()):
+            log("Metriken: vorhandene Metriken werden wiederverwendet.")
+            return existing_index
     act_index = load_activation_index(config)
     specs = act_index.get("specs", [])
     if not specs:

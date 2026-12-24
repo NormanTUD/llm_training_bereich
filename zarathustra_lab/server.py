@@ -24,6 +24,7 @@ from .utils import jsonable, read_gpu_memory, read_json
 
 ROOT = Path(__file__).resolve().parent.parent
 STATIC_DIR = ROOT / "static"
+_GPU_CACHE: Dict[str, Any] = {"ts": 0.0, "data": None}
 
 
 def _find_free_port(host: str, preferred: int) -> int:
@@ -82,12 +83,24 @@ class AppHandler(BaseHTTPRequestHandler):
         except Exception:
             return default
 
+    def _api_auth_ok(self, path: str, q: Dict[str, list[str]]) -> bool:
+        token = str(getattr(self.runtime.config.server, "auth_token", "") or "")
+        if not token or not path.startswith("/api/"):
+            return True
+        supplied = self.headers.get("X-Auth-Token") or self._qstr(q, "token") or ""
+        if supplied == token:
+            return True
+        self._send_json({"error": "Unauthorized: API-Token fehlt oder ist falsch."}, status=401)
+        return False
+
     # ------------------------------------------------------------------ GET
     def do_GET(self) -> None:  # noqa: N802
         try:
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path
             q = self._query()
+            if not self._api_auth_ok(path, q):
+                return
             if path == "/" or path == "/index.html":
                 self._serve_static("index.html")
                 return
@@ -126,25 +139,61 @@ class AppHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/qa":
                 qa_path = Path(self.runtime.config.data.qa_path)
-                rows = read_qa_jsonl(qa_path)
-                limit = max(1, min(50, self._qint(q, "limit", 8)))
-                samples = []
-                if rows:
-                    step = max(1, len(rows) // limit)
-                    samples = [
-                        {
-                            "question": rows[(i * step) % len(rows)]["question"],
-                            "answer": rows[(i * step) % len(rows)]["answer"],
-                            "kind": rows[(i * step) % len(rows)].get("kind"),
-                        }
-                        for i in range(min(limit, len(rows)))
+                all_rows = read_qa_jsonl(qa_path)
+                query = str(self._qstr(q, "q", "") or "").strip().casefold()
+                kind = str(self._qstr(q, "kind", "") or "")
+                style = str(self._qstr(q, "style", "") or "")
+                limit = max(1, min(500, self._qint(q, "limit", 8)))
+                offset = max(0, self._qint(q, "offset", 0))
+                filtered = all_rows
+                if query:
+                    filtered = [
+                        r for r in filtered
+                        if query in r.get("question", "").casefold()
+                        or query in r.get("answer", "").casefold()
+                        or query in str(r.get("source", "")).casefold()
                     ]
+                if kind:
+                    filtered = [r for r in filtered if str(r.get("kind", "")) == kind]
+                if style:
+                    filtered = [r for r in filtered if str(r.get("question_style", "clean")) == style]
+                if query or kind or style:
+                    selected = filtered[offset : offset + limit]
+                else:
+                    selected = []
+                    if filtered:
+                        step = max(1, len(filtered) // limit)
+                        selected = [filtered[(i * step) % len(filtered)] for i in range(min(limit, len(filtered)))]
+                samples = [
+                    {
+                        "id": r.get("id"),
+                        "question": r.get("question"),
+                        "answer": r.get("answer"),
+                        "kind": r.get("kind"),
+                        "question_style": r.get("question_style", "clean"),
+                        "paragraph_index": r.get("paragraph_index"),
+                        "source": r.get("source"),
+                    }
+                    for r in selected
+                ]
+                kind_counts: Dict[str, int] = {}
+                style_counts: Dict[str, int] = {}
+                for r in all_rows:
+                    k = str(r.get("kind", "unknown"))
+                    kind_counts[k] = kind_counts.get(k, 0) + 1
+                    st = str(r.get("question_style", "clean"))
+                    style_counts[st] = style_counts.get(st, 0) + 1
                 meta = read_json(self.runtime.run_dir / "qa_meta.json", default={})
                 self._send_json(
                     {
-                        "count": len(rows),
+                        "count": len(all_rows),
+                        "filtered": len(filtered),
+                        "offset": offset,
+                        "limit": limit,
                         "qa_path": str(qa_path),
                         "meta": meta,
+                        "kinds": kind_counts,
+                        "styles": style_counts,
                         "samples": samples,
                     }
                 )
@@ -283,6 +332,9 @@ class AppHandler(BaseHTTPRequestHandler):
         try:
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path
+            q = self._query()
+            if not self._api_auth_ok(path, q):
+                return
             body = self._read_json_body()
             if path == "/api/config/validate":
                 result = self.runtime.validate_config(body.get("patch", {}))
@@ -315,8 +367,12 @@ class AppHandler(BaseHTTPRequestHandler):
                     stage = str(body.get("stage", "pretrain"))
                     if stage not in {"pretrain", "posttrain"}:
                         raise ValueError("Ungültige Autosave-Stage.")
+                    extra_steps = max(0, int(body.get("extra_steps", 0) or 0))
                     started = self.runtime.start_pipeline(
-                        retrain=False, mode=stage, resume=True
+                        retrain=False,
+                        mode=stage,
+                        resume=True,
+                        extra_steps=extra_steps,
                     )
                 else:
                     mode = self.runtime.load_ready_or_idle()
@@ -452,6 +508,15 @@ class AppHandler(BaseHTTPRequestHandler):
 
     # ------------------------------------------------------------- payloads
     def _gpu_payload(self) -> Dict[str, Any]:
+        now = time.time()
+        if (
+            _GPU_CACHE.get("data") is not None
+            and now - float(_GPU_CACHE.get("ts", 0.0)) < 1.0
+        ):
+            cached = dict(_GPU_CACHE["data"])
+            cached["updated_at"] = now
+            cached["cached"] = True
+            return cached
         info: Dict[str, Any] = {
             "available": False,
             "source": "nvidia-smi",
@@ -463,6 +528,9 @@ class AppHandler(BaseHTTPRequestHandler):
         exe = shutil.which("nvidia-smi")
         if not exe:
             info["error"] = "nvidia-smi nicht gefunden"
+            info["cached"] = False
+            _GPU_CACHE["ts"] = now
+            _GPU_CACHE["data"] = dict(info)
             return info
         fields = [
             "index", "name", "utilization.gpu", "utilization.memory",
@@ -480,14 +548,23 @@ class AppHandler(BaseHTTPRequestHandler):
             )
         except Exception as exc:  # noqa: BLE001
             info["error"] = f"nvidia-smi Fehler: {exc}"
+            info["cached"] = False
+            _GPU_CACHE["ts"] = now
+            _GPU_CACHE["data"] = dict(info)
             return info
         if proc.returncode != 0:
             info["error"] = (proc.stderr or proc.stdout or "nvidia-smi fehlgeschlagen").strip()
+            info["cached"] = False
+            _GPU_CACHE["ts"] = now
+            _GPU_CACHE["data"] = dict(info)
             return info
         raw_lines = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
         info["raw"] = "\n".join(raw_lines)
         if not raw_lines:
             info["error"] = "nvidia-smi lieferte keine Daten"
+            info["cached"] = False
+            _GPU_CACHE["ts"] = now
+            _GPU_CACHE["data"] = dict(info)
             return info
 
         def _num(value: str) -> Optional[float]:
@@ -520,6 +597,9 @@ class AppHandler(BaseHTTPRequestHandler):
             )
         info["gpus"] = gpus
         info["available"] = bool(gpus)
+        info["cached"] = False
+        _GPU_CACHE["ts"] = now
+        _GPU_CACHE["data"] = dict(info)
         return info
 
     def _dataset_payload(self) -> Dict[str, Any]:

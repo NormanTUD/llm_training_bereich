@@ -117,6 +117,13 @@ def build_voronoi_layer(
     stop_event: Any = None,
 ) -> Dict[str, Any]:
     run_dir = ensure_dir(Path(config.data.run_dir) / "voronoi")
+    fp = config.cluster_fingerprint()
+    meta_path = run_dir / f"{space}_L{layer}.json"
+    npz_path = run_dir / f"{space}_L{layer}.npz"
+    existing_meta = read_json(meta_path, default={})
+    if npz_path.exists() and existing_meta.get("fingerprint") == fp:
+        log(f"Voronoi: {space} L{layer} aus Cache wiederverwendet.")
+        return existing_meta
     X = load_activation(config, space, layer, mmap_mode="r")
     train_idx, _ = split_indices(token_data, config.activations.exclude_special)
     if len(train_idx) < 16:
@@ -159,6 +166,7 @@ def build_voronoi_layer(
         "calibration_samples": int(calibration.size),
         "exact_knn_k": int(config.voronoi.exact_knn_k),
         "created_at": now_iso(),
+        "fingerprint": fp,
     }
     payload = {
         **coarse,

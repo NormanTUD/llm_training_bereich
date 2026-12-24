@@ -187,6 +187,7 @@ class ServerConfig:
     host: str = "0.0.0.0"
     port: int = 8765
     open_browser: bool = True
+    auth_token: str = ""  # optional API token; empty = no auth
 
 
 @dataclass

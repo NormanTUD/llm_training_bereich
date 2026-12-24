@@ -661,12 +661,19 @@ class Runtime:
                 "Für reine Cluster-/Metrik-Änderungen nutze „Cluster neu berechnen“."
             )
         elif stage == "training":
-            title = "Training läuft, Live-Scores starten nach dem ersten Checkpoint."
-            detail = (
-                "Nach Step 1 wird ein Early-Checkpoint gespeichert und der "
-                "Live-Feature-Space auf einer Stichprobe berechnet."
+            extra = self.state.extra or {}
+            step_info = (
+                f"Step {extra.get('step')}"
+                + (f" · Loss {float(extra.get('train_loss')):.4f}" if extra.get("train_loss") is not None else "")
+                if extra.get("step") is not None
+                else "Training aktiv"
             )
-            actionable = "Warte kurz auf den ersten Checkpoint. Der Generator wird dann sofort nutzbar."
+            title = f"Training läuft ({step_info})."
+            detail = (
+                "Early-Checkpoint nach Step 1; Live-Feature-Space ist deaktiviert. "
+                "Die volle Analyse läuft später manuell auf Knopfdruck."
+            )
+            actionable = "Warte auf Abschluss oder stoppe; der Generator ist ab Step 1 nutzbar."
         elif stage in {"activations", "stats", "clusters", "metrics"} and not self.live_ready:
             title = f"Noch keine Live-Scores; Haupt-Pipeline bei {stage}."
             detail = (

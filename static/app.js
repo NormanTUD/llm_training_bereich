@@ -1212,15 +1212,19 @@ function renderReadiness(r) {
     box.classList.add("hidden");
     return;
   }
-  if (r.ready && !r.error) {
+  // During normal training the live dashboard/ticker already shows all useful info.
+  if (
+    (r.ready && !r.error) ||
+    (r.stage === "training" && !r.error && !r.stopped)
+  ) {
     box.classList.add("hidden");
     return;
   }
-  box.className = r.error ? "error-box" : "warn-box";
+  box.className = (r.error ? "error-box" : "warn-box") + " compact-alert";
   box.innerHTML = `
-    <div><strong>${escapeHtml(r.title || "Status")}</strong></div>
-    <div style="margin-top:4px">${escapeHtml(r.detail || "")}</div>
-    <div style="margin-top:6px"><strong>Was tun:</strong> ${escapeHtml(r.actionable || "")}</div>
+    <div class="alert-title">${escapeHtml(r.title || "Status")}</div>
+    <div class="alert-detail">${escapeHtml(r.detail || "")}</div>
+    <div class="alert-action"><strong>Was tun:</strong> ${escapeHtml(r.actionable || "")}</div>
   `;
   box.classList.remove("hidden");
 }
@@ -1540,14 +1544,16 @@ function renderHomeStatus(st) {
 
   const box = $("homeReadiness");
   if (box) {
-    if (!r || (r.ready && !r.error)) {
+    // Home already has workflow/next-step cards; only surface real errors/stops here.
+    const show = r && (r.error || r.stopped);
+    if (!show) {
       box.classList.add("hidden");
     } else {
-      box.className = r.error ? "error-box" : "warn-box";
+      box.className = (r.error ? "error-box" : "warn-box") + " compact-alert";
       box.innerHTML = `
-        <div><strong>${escapeHtml(r.title || "Status")}</strong></div>
-        <div style="margin-top:4px">${escapeHtml(r.detail || "")}</div>
-        <div style="margin-top:6px"><strong>Was tun:</strong> ${escapeHtml(r.actionable || "")}</div>
+        <div class="alert-title">${escapeHtml(r.title || "Status")}</div>
+        <div class="alert-detail">${escapeHtml(r.detail || "")}</div>
+        <div class="alert-action"><strong>Was tun:</strong> ${escapeHtml(r.actionable || "")}</div>
       `;
       box.classList.remove("hidden");
     }

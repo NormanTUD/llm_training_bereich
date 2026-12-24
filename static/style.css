@@ -1063,3 +1063,18 @@ select:focus, input:focus, textarea:focus {
   .gpu-gauge { width: 66px; height: 66px; }
   .gpu-gauge-inner { width: 52px; height: 52px; }
 }
+
+/* Compact actionable readiness alerts */
+.compact-alert.warn-box, .compact-alert.error-box {
+  margin: 8px 0 12px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  font-family: var(--sans);
+  font-size: 11.5px;
+  line-height: 1.45;
+  display: grid;
+  gap: 2px;
+}
+.compact-alert .alert-title { font-weight: 750; font-size: 12px; }
+.compact-alert .alert-detail { opacity: .86; }
+.compact-alert .alert-action { opacity: .95; }

@@ -1,16 +1,22 @@
 from __future__ import annotations
 
 import base64
+import concurrent.futures
 import io
+import ipaddress
 import json
 import mimetypes
+import os
+import re
 import shutil
+import sys
 import socket
 import subprocess
 import threading
 import time
 import traceback
 import urllib.parse
+import urllib.request
 import zipfile
 import webbrowser
 from http import HTTPStatus
@@ -28,6 +34,89 @@ from .utils import jsonable, read_gpu_memory, read_json
 ROOT = Path(__file__).resolve().parent.parent
 STATIC_DIR = ROOT / "static"
 _GPU_CACHE: Dict[str, Any] = {"ts": 0.0, "data": None}
+_PUBLIC_IP_CACHE: Dict[str, Any] = {"ts": 0.0, "ip": None}
+
+
+def _looks_public_ip(value: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(value.strip())
+        return bool(ip.is_global)
+    except ValueError:
+        return False
+
+
+def get_public_ip(timeout: float = 3.5) -> Optional[str]:
+    """Resolve the public IPv4 address with a short timeout and cache."""
+    now = time.time()
+    cached = _PUBLIC_IP_CACHE.get("ip")
+    if cached and now - float(_PUBLIC_IP_CACHE.get("ts", 0.0)) < 600.0:
+        return str(cached)
+    urls = [
+        "https://api.ipify.org",
+        "https://ifconfig.me/ip",
+        "https://icanhazip.com",
+        "https://ipinfo.io/ip",
+    ]
+
+    def fetch(url: str) -> Optional[str]:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "zarathustra-feature-lab/1.0"})
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                body = resp.read(128).decode("utf-8", errors="replace").strip()
+            candidate = body.split()[0] if body else ""
+            return candidate if _looks_public_ip(candidate) else None
+        except Exception:
+            return None
+
+    found: Optional[str] = None
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=len(urls))
+    try:
+        futures = [pool.submit(fetch, url) for url in urls]
+        for fut in concurrent.futures.as_completed(futures, timeout=timeout + 1.0):
+            value = fut.result()
+            if value:
+                found = value
+                break
+    except Exception:
+        pass
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    if found:
+        _PUBLIC_IP_CACHE["ip"] = found
+        _PUBLIC_IP_CACHE["ts"] = now
+    return found
+
+
+def _lan_ips() -> list[str]:
+    ips: list[str] = []
+    try:
+        primary = socket.gethostbyname(socket.gethostname())
+        if primary and primary not in {"127.0.0.1", "0.0.0.0"}:
+            ips.append(primary)
+    except OSError:
+        pass
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.connect(("8.8.8.8", 80))
+            addr = sock.getsockname()[0]
+            if addr and addr not in ips and addr not in {"127.0.0.1", "0.0.0.0"}:
+                ips.append(addr)
+        finally:
+            sock.close()
+    except OSError:
+        pass
+    return ips
+
+
+def browser_open_capability() -> tuple[bool, str]:
+    """Return (allowed, reason). Never auto-open a browser over SSH/headless."""
+    if any(os.environ.get(key) for key in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY")):
+        return False, "SSH-Sitzung erkannt"
+    if sys.platform.startswith("linux"):
+        if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+            return False, "kein X11-/Wayland-Display verfügbar"
+    return True, ""
 
 
 def _find_free_port(host: str, preferred: int) -> int:
@@ -136,6 +225,17 @@ class AppHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/gpu":
                 self._send_json(self._gpu_payload())
+                return
+            if path == "/api/network":
+                cfg_srv = self.runtime.config.server
+                self._send_json(
+                    {
+                        "host": cfg_srv.host,
+                        "port": cfg_srv.port,
+                        "lan_ips": _lan_ips(),
+                        "public_ip": get_public_ip(),
+                    }
+                )
                 return
             if path == "/api/runs":
                 self._send_json({"runs": self.runtime.run_history()})
@@ -762,25 +862,34 @@ class AppHandler(BaseHTTPRequestHandler):
 
 
 def run_server(runtime: Runtime, host: str, port: int, open_browser: bool = True) -> None:
+    if open_browser:
+        allowed, reason = browser_open_capability()
+        if not allowed:
+            print(f"[zarathustra] Browser wird nicht automatisch geöffnet ({reason}).", flush=True)
+            open_browser = False
     port = _find_free_port(host, port)
     handler = type("BoundAppHandler", (AppHandler,), {"runtime": runtime})
     httpd = ThreadingHTTPServer((host, port), handler)
     httpd.daemon_threads = True
     if host in {"0.0.0.0", "::"}:
-        urls = [f"http://127.0.0.1:{port}/"]
-        try:
-            lan_ip = socket.gethostbyname(socket.gethostname())
-            if lan_ip and lan_ip not in {"127.0.0.1", "0.0.0.0"}:
-                urls.append(f"http://{lan_ip}:{port}/")
-        except OSError:
-            pass
+        lines = [f"  Lokal:       http://127.0.0.1:{port}/"]
+        for lan_ip in _lan_ips():
+            lines.append(f"  Netzwerk:    http://{lan_ip}:{port}/")
+        public_ip = get_public_ip()
+        if public_ip:
+            lines.append(f"  Öffentlich:  http://{public_ip}:{port}/  (IP {public_ip})")
+            lines.append(
+                "               Hinweis: öffentlicher Zugriff braucht ggf. Portfreigabe/Forwarding im Router."
+            )
+        else:
+            lines.append("  Öffentlich:  nicht ermittelbar (offline/Firewall)")
         print(
-            "\n[zarathustra] GUI im Netzwerk erreichbar:\n  "
-            + "\n  ".join(urls)
+            "\n[zarathustra] GUI erreichbar:\n"
+            + "\n".join(lines)
             + f"\n  (Bind: {host}:{port})\n",
             flush=True,
         )
-        url = urls[-1]
+        url = f"http://127.0.0.1:{port}/"
     else:
         url = f"http://{host}:{port}/"
         print(f"\n[zarathustra] GUI: {url}\n", flush=True)

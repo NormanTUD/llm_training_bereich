@@ -89,6 +89,7 @@ const S = {
   gpuSmiLoading: false,
   runs: [],
   nextStepAction: null,
+  networkInfo: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -1874,7 +1875,12 @@ function renderStatus(st) {
     const exposed = srv.host === "0.0.0.0" || srv.host === "::";
     const noToken = !String(srv.auth_token || "").trim();
     if (exposed && noToken) {
-      $("networkWarn").textContent = `Netzwerk: ${srv.host}:${srv.port || "?"} · kein API-Token`;
+      const pub = S.networkInfo?.public_ip;
+      const port = srv.port || 8765;
+      $("networkWarn").textContent = pub
+        ? `Netzwerk: öffentlich http://${pub}:${port} · kein API-Token`
+        : `Netzwerk: ${srv.host}:${srv.port || "?"} · kein API-Token`;
+      $("networkWarn").title = pub ? `Öffentliche IP: ${pub} (Port ggf. im Router freigeben)` : "";
       $("networkWarn").classList.remove("hidden");
     } else {
       $("networkWarn").classList.add("hidden");
@@ -5038,6 +5044,15 @@ function importConfig(ev) {
   reader.readAsText(file);
 }
 
+async function loadNetworkInfo() {
+  try {
+    S.networkInfo = await api("/api/network");
+  } catch (err) {
+    S.networkInfo = null;
+  }
+  if (S.status) renderStatus(S.status);
+}
+
 async function refreshGpuSmi() {
   if (S.gpuSmiLoading) return;
   S.gpuSmiLoading = true;
@@ -5920,6 +5935,7 @@ document.addEventListener("DOMContentLoaded", () => {
   loadConfigEditor();
   loadQaInfo();
   loadRuns();
+  loadNetworkInfo();
   loadAutosavePrompt();
   refreshGpuSmi();
   pollStatus();

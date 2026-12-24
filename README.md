@@ -144,7 +144,9 @@ Beim Start passiert Folgendes:
 2. `uv` installiert die Inline-Abhängigkeiten (`torch`, `numpy`, `tokenizers`)
    in einer isolierten, gecachten Umgebung.
 3. Die GUI ist im Netzwerk unter `http://<IP>:8765/` bzw. lokal unter
-   `http://127.0.0.1:8765/` erreichbar (Bind `0.0.0.0`).
+   `http://127.0.0.1:8765/` erreichbar (Bind `0.0.0.0`); beim Start werden
+   lokale, LAN- und öffentliche IP angezeigt. In SSH-/Headless-Sitzungen
+   (oder ohne X11/Wayland) wird kein Browser automatisch geöffnet.
 4. **Es wird nicht automatisch trainiert.** Die App lädt passende vorhandene
    Artefakte oder bleibt im Idle-Zustand.
 5. Du stellst die Hyperparameter ein und klickst im Pipeline-Tab auf

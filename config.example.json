@@ -65,6 +65,8 @@
     "num_threads": 2,
     "log_interval": 20,
     "checkpoint_selection": "best",
+    "autosave": true,
+    "autosave_interval": 50,
     "quick": false,
     "seed": 42
   },
@@ -159,9 +161,9 @@
     "viz_sample": 6000
   },
   "server": {
-    "host": "127.0.0.1",
+    "host": "0.0.0.0",
     "port": 8765,
     "open_browser": true
   },
-  "_revision": 10
+  "_revision": 12
 }

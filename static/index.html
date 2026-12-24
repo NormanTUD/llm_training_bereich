@@ -1087,6 +1087,24 @@
 </main>
 </div>
 
+<div id="autosaveModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="autosaveTitle">
+  <div class="modal-card">
+    <div class="eyebrow">Automatisch gespeicherter Trainingsstand gefunden</div>
+    <h2 id="autosaveTitle">Altes Modell wiederherstellen?</h2>
+    <div id="autosaveInfo" class="kv" style="margin-top:12px"></div>
+    <p class="hint" style="margin-top:12px">
+      Gespeichert sind Modellgewichte, Optimizer-Zustand, RNG-Zustand, adaptive LR,
+      Loss-Kurve und alle Trainings-Metadaten. Du kannst exakt an der letzten Stelle
+      weitertrainieren oder das Modell nur laden.
+    </p>
+    <div class="row gap" style="margin-top:16px">
+      <button id="btnAutosaveResume" class="btn primary">Wiederherstellen &amp; weiter trainieren</button>
+      <button id="btnAutosaveLoad" class="btn">Nur Modell laden</button>
+      <button id="btnAutosaveDiscard" class="btn danger">Verwerfen</button>
+    </div>
+  </div>
+</div>
+
 <div id="tooltip" class="tooltip hidden"></div>
 <footer>
   <span>Text: Friedrich Nietzsche, „Also sprach Zarathustra“ (Project Gutenberg / public domain).</span>

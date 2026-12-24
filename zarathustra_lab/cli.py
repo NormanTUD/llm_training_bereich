@@ -23,7 +23,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--config", type=str, default=None, help="Pfad zu einer config.json")
     p.add_argument("--run-dir", type=str, default=None, help="Artefaktverzeichnis")
-    p.add_argument("--host", type=str, default=None, help="Server-Host (default 127.0.0.1)")
+    p.add_argument("--host", type=str, default=None, help="Server-Host (default 0.0.0.0 = im Netzwerk erreichbar)")
     p.add_argument("--port", type=int, default=None, help="Server-Port (default 8765)")
     p.add_argument("--no-browser", action="store_true", help="Browser nicht automatisch oeffnen")
     p.add_argument("--no-server", action="store_true", help="Nur Pipeline ausfuehren, keinen Server starten")

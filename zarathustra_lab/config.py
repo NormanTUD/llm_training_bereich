@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Type, TypeVar, get_type_hints
 
 
-CONFIG_REVISION = 10
+CONFIG_REVISION = 12
 
 GUTENBERG_URLS = [
     "https://gutenberg.pglaf.org/7/2/0/7205/7205-0.txt",
@@ -87,6 +87,8 @@ class TrainConfig:
     num_threads: int = 2
     log_interval: int = 20
     checkpoint_selection: str = "best"  # best | last
+    autosave: bool = True
+    autosave_interval: int = 50
     quick: bool = False
     seed: int = 42
 
@@ -178,7 +180,7 @@ class MetricConfig:
 
 @dataclass
 class ServerConfig:
-    host: str = "127.0.0.1"
+    host: str = "0.0.0.0"
     port: int = 8765
     open_browser: bool = True
 
@@ -348,6 +350,8 @@ class Config:
             raise ValueError("train.num_threads muss >= 1 sein.")
         if tr.checkpoint_selection not in {"best", "last"}:
             raise ValueError("train.checkpoint_selection muss best oder last sein.")
+        if tr.autosave_interval < 1:
+            raise ValueError("train.autosave_interval muss >= 1 sein.")
 
         allowed_spaces = {"residual", "attention", "mlp", "logits"}
         a.spaces = list(dict.fromkeys(a.spaces))

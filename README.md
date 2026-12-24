@@ -106,7 +106,8 @@ Beim Start passiert Folgendes:
    `uv run --python 3.12` neu.
 2. `uv` installiert die Inline-Abhängigkeiten (`torch`, `numpy`, `tokenizers`)
    in einer isolierten, gecachten Umgebung.
-3. Die lokale GUI öffnet sich unter `http://127.0.0.1:8765/`.
+3. Die GUI ist im Netzwerk unter `http://<IP>:8765/` bzw. lokal unter
+   `http://127.0.0.1:8765/` erreichbar (Bind `0.0.0.0`).
 4. **Es wird nicht automatisch trainiert.** Die App lädt passende vorhandene
    Artefakte oder bleibt im Idle-Zustand.
 5. Du stellst die Hyperparameter ein und klickst im Pipeline-Tab auf
@@ -213,6 +214,25 @@ Die beiden Stufen speichern ihre Checkpoints getrennt als
 steht in `qa_training_history.json`. Die Startseite zeigt beide Loss-Plots und
 je einen eigenen Start-Button für Pre- und Post-Training.
 
+## Autosave & Weitertrainieren
+
+Mit `train.autosave = true` (Default) speichert das Training automatisch einen
+vollständigen Wiederherstellungsstand unter `runs/<run>/autosave_pretrain.*`
+bzw. `autosave_posttrain.*` (Intervall `train.autosave_interval`, plus bei
+jedem Eval und am Ende):
+
+- Modellgewichte, Optimizer-Zustand (AdamW-Momente)
+- Trainingsschritt, Loss-/Val-Historie und Loss-Kurve (`running_loss`)
+- adaptive LR inkl. `loss_ema`, `loss_slope_ema`, Stagnation/Cooldown
+- RNG-Zustände (Torch, NumPy, Python) und Batch-Generator-Zustand
+- Config-/Tokenizer-/QA-Fingerprints und Stage-Metadaten
+
+Beim nächsten Start der GUI erscheint automatisch ein Dialog mit Stage, Step,
+Val-Loss und Zeitpunkt. Dort kann man **wiederherstellen & weiter trainieren**
+(exakt ab dem gespeicherten Schritt), **nur das Modell laden** oder den
+Autosave **verwerfen**. Der Autosave wird auch während des Trainings
+aktualisiert, sodass die Loss-Kurve nach einem Neustart erhalten bleibt.
+
 ## Voraussetzungen
 
 - Python 3.11 oder 3.12 (das Bootstrap nutzt `uv` mit Python 3.12)
@@ -240,7 +260,7 @@ Dann müssen `torch`, `numpy` und `tokenizers` bereits installiert sein.
 |---|---|
 | `--config PFAD` | JSON-Config laden |
 | `--run-dir PFAD` | Artefaktverzeichnis (Default `runs/default`) |
-| `--host`, `--port` | Server-Adresse (Default `127.0.0.1:8765`) |
+| `--host`, `--port` | Server-Adresse (Default `0.0.0.0:8765`, im Netzwerk erreichbar) |
 | `--no-browser` | Browser nicht öffnen |
 | `--no-server` | Nur Pipeline ausführen |
 | `--train` | Training direkt beim Start beginnen |
@@ -945,6 +965,8 @@ Wichtige Felder:
 | `model.n_layers`, `model.d_model` | Modellgröße |
 | `train.learning_rate` | Start-Lernrate |
 | `train.adaptive_lr` | Adaptive LR anhand Loss-Ableitung |
+| `train.autosave` | Automatischer vollständiger Trainingsstand |
+| `train.autosave_interval` | Steps zwischen Autosaves |
 | `train.lr_decay` / `lr_patience` / `lr_stagnation_threshold` | Wie stark/wann die LR bei Stagnation sinkt |
 | `train.lr_min_factor` | Minimale LR relativ zum Startwert |
 | `train.max_steps` | Trainingsschritte Stufe 1 (Text) |

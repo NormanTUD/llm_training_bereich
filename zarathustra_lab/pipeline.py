@@ -860,6 +860,7 @@ class Runtime:
         retrain: bool = False,
         refresh_data: bool = False,
         mode: str = "pretrain",
+        resume: bool = False,
     ) -> bool:
         with self.lock:
             if self.is_running():
@@ -887,13 +888,13 @@ class Runtime:
             self.state.started_at = time.time()
             self.state.finished_at = None
             self.state.error = None
-            self.state.extra = {"training_stage": mode}
+            self.state.extra = {"training_stage": mode, "resumed": bool(resume)}
             self.state.live_history.clear()
             self.state.stage_status = {s: "pending" for s in STAGES}
             self.state.stage_progresses = {s: 0.0 for s in STAGES}
             self.pipeline_thread = threading.Thread(
                 target=self._pipeline_worker,
-                args=(retrain, refresh_data, mode),
+                args=(retrain, refresh_data, mode, resume),
                 daemon=True,
                 name="zarathustra-pipeline",
             )
@@ -932,8 +933,55 @@ class Runtime:
         self.state.error = None
         self.state.finished_at = time.time()
 
+    def _load_autosave_payload(
+        self,
+        stage: str,
+        cfg: Config,
+        tokenizer: Any,
+        model_fp: str,
+        qa_fp: Optional[str] = None,
+        text_sha: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        path = self.run_dir / f"autosave_{stage}.pt"
+        if not path.exists():
+            raise RuntimeError(
+                f"Kein Autosave für {stage} gefunden ({path.name})."
+            )
+        payload = torch.load(path, map_location=self.device, weights_only=False)
+        if str(payload.get("stage", "")) != stage:
+            raise RuntimeError("Autosave-Stage passt nicht.")
+        if payload.get("config_fingerprint") != model_fp:
+            raise RuntimeError(
+                "Autosave passt nicht zur aktuellen Modell-/Trainings-Config. "
+                "Bitte gleiche Config verwenden oder neu starten."
+            )
+        saved_cfg = payload.get("model_config") or {}
+        for key in ("n_layers", "n_heads", "d_model", "d_ff", "context_length"):
+            if key in saved_cfg and int(saved_cfg[key]) != int(getattr(cfg.model, key)):
+                raise RuntimeError(
+                    f"Autosave-Modell passt nicht zur Config: {key} "
+                    f"{saved_cfg[key]} vs. {getattr(cfg.model, key)}."
+                )
+        if int(payload.get("vocab_size", 0)) != int(tokenizer.get_vocab_size()):
+            raise RuntimeError("Autosave-Vokabular passt nicht zum aktuellen Tokenizer.")
+        meta = payload.get("meta") or {}
+        current_tok_sha = self._tokenizer_sha()
+        if meta.get("tokenizer_sha") and current_tok_sha and meta["tokenizer_sha"] != current_tok_sha:
+            raise RuntimeError("Autosave wurde mit einem anderen Tokenizer erstellt.")
+        if stage == "posttrain" and qa_fp and meta.get("qa_fp") and meta["qa_fp"] != qa_fp:
+            raise RuntimeError(
+                "Autosave passt nicht zum aktuellen QA-Datensatz/QA-Config."
+            )
+        if text_sha and meta.get("text_sha") and meta["text_sha"] != text_sha:
+            raise RuntimeError("Autosave passt nicht zum aktuellen Text.")
+        return payload
+
     def _pipeline_worker(
-        self, retrain: bool, refresh_data: bool, mode: str = "pretrain"
+        self,
+        retrain: bool,
+        refresh_data: bool,
+        mode: str = "pretrain",
+        resume: bool = False,
     ) -> None:
         try:
             cfg = self.config
@@ -1002,11 +1050,23 @@ class Runtime:
                     "Post-Training Stufe 2: trainiere auf menschlichen Fragen und Antworten ..."
                 )
                 qa_data = build_qa_sequences(cfg, tokenizer, log=self.state.log)
-                if cfg.train.checkpoint_selection == "last" and stage1_last.exists():
-                    stage1_path = stage1_last
+                resume_state = None
+                if resume:
+                    resume_state = self._load_autosave_payload(
+                        "posttrain",
+                        cfg,
+                        tokenizer,
+                        model_fp,
+                        qa_fp=qa_fp,
+                        text_sha=dataset["stats"]["text_sha256"],
+                    )
+                    model = build_model(cfg.model, tokenizer.get_vocab_size())
                 else:
-                    stage1_path = stage1_best if stage1_best.exists() else stage1_last
-                model, _ = load_model(stage1_path, device=self.device)
+                    if cfg.train.checkpoint_selection == "last" and stage1_last.exists():
+                        stage1_path = stage1_last
+                    else:
+                        stage1_path = stage1_best if stage1_best.exists() else stage1_last
+                    model, _ = load_model(stage1_path, device=self.device)
                 model.set_mlp_mode(cfg.activations.mlp_mode)
                 qa_steps = int(cfg.train.qa_max_steps)
                 qa_summary = train_model(
@@ -1025,6 +1085,15 @@ class Runtime:
                     summary_name="qa_training_history.json",
                     log_label="Training Stufe 2 (Post/Q&A)",
                     extra_summary={"stage": 2},
+                    resume_state=resume_state,
+                    stage_name="posttrain",
+                    autosave_meta={
+                        "model_fp": model_fp,
+                        "qa_fp": qa_fp,
+                        "tokenizer_sha": self._tokenizer_sha(),
+                        "text_sha": dataset["stats"]["text_sha256"],
+                        "resume": bool(resume),
+                    },
                 )
                 for src_name, dst_name in (
                     ("model_best.pt", "model_stage2_best.pt"),
@@ -1048,12 +1117,23 @@ class Runtime:
                 )
                 write_json(self.run_dir / "model_meta.json", meta)
             else:
-                need_train = (
-                    retrain
-                    or not model_meta
-                    or model_meta.get("fingerprint") != model_fp
-                    or not (self.run_dir / "model_best.pt").exists()
-                )
+                resume_state = None
+                if resume:
+                    resume_state = self._load_autosave_payload(
+                        "pretrain",
+                        cfg,
+                        tokenizer,
+                        model_fp,
+                        text_sha=dataset["stats"]["text_sha256"],
+                    )
+                    need_train = True
+                else:
+                    need_train = (
+                        retrain
+                        or not model_meta
+                        or model_meta.get("fingerprint") != model_fp
+                        or not (self.run_dir / "model_best.pt").exists()
+                    )
                 if need_train:
                     self.state.extra["training_stage"] = "pretrain"
                     self.state.set_stage(
@@ -1075,6 +1155,15 @@ class Runtime:
                         stop_event=self.stop_event,
                         log_label="Training Stufe 1 (Pre/Text)",
                         extra_summary={"stage": 1},
+                        resume_state=resume_state,
+                        stage_name="pretrain",
+                        autosave_meta={
+                            "model_fp": model_fp,
+                            "qa_fp": None,
+                            "tokenizer_sha": self._tokenizer_sha(),
+                            "text_sha": dataset["stats"]["text_sha256"],
+                            "resume": bool(resume),
+                        },
                     )
                     for src_name, dst_name in (
                         ("model_best.pt", "model_stage1_best.pt"),
@@ -1496,6 +1585,97 @@ class Runtime:
         if not path.exists():
             return ""
         return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def autosave_info(self) -> Dict[str, Any]:
+        items: List[Dict[str, Any]] = []
+        for stage in ("pretrain", "posttrain"):
+            sidecar = read_json(self.run_dir / f"autosave_{stage}.json", default={})
+            path = self.run_dir / f"autosave_{stage}.pt"
+            if not sidecar or not path.exists():
+                continue
+            item = dict(sidecar)
+            item["stage"] = stage
+            item["file"] = path.name
+            item["size"] = path.stat().st_size
+            items.append(item)
+        items.sort(key=lambda x: float(x.get("saved_at_ts") or 0.0), reverse=True)
+        return {
+            "available": bool(items),
+            "latest": items[0] if items else None,
+            "autosaves": items,
+        }
+
+    def clear_autosaves(self, stage: Optional[str] = None) -> Dict[str, Any]:
+        stages = [stage] if stage in {"pretrain", "posttrain"} else ["pretrain", "posttrain"]
+        removed = []
+        for name in stages:
+            for suffix in (".pt", ".json"):
+                path = self.run_dir / f"autosave_{name}{suffix}"
+                if path.exists():
+                    try:
+                        path.unlink()
+                        removed.append(path.name)
+                    except OSError:
+                        pass
+        self.state.log(f"Autosaves verworfen: {', '.join(removed) if removed else 'keine'}.")
+        return {"ok": True, "removed": removed, **self.autosave_info()}
+
+    def load_autosave_model(self, stage: str = "pretrain") -> Dict[str, Any]:
+        if self.is_running():
+            raise RuntimeError("Training läuft gerade. Warte auf das Ende, bevor du einen Autosave lädst.")
+        stage = str(stage or "pretrain")
+        if stage not in {"pretrain", "posttrain"}:
+            raise RuntimeError("Unbekannte Autosave-Stage.")
+        path = self.run_dir / f"autosave_{stage}.pt"
+        if not path.exists():
+            raise RuntimeError(f"Kein Autosave für {stage} gefunden.")
+        payload = torch.load(path, map_location=self.device, weights_only=False)
+        saved_cfg = payload.get("model_config") or {}
+        current_cfg = self.config.model.__dict__
+        for key in ("n_layers", "n_heads", "d_model", "d_ff", "context_length"):
+            if key in saved_cfg and int(saved_cfg[key]) != int(current_cfg[key]):
+                raise RuntimeError(
+                    f"Autosave passt nicht zur aktuellen Modell-Config: {key} "
+                    f"{saved_cfg[key]} vs. {current_cfg[key]}."
+                )
+        meta = payload.get("meta") or {}
+        current_tok_sha = self._tokenizer_sha()
+        if meta.get("tokenizer_sha") and current_tok_sha and meta["tokenizer_sha"] != current_tok_sha:
+            raise RuntimeError("Autosave wurde mit einem anderen Tokenizer erstellt.")
+        model, payload = load_model(path, device=self.device)
+        model.set_mlp_mode(self.config.activations.mlp_mode)
+        with self.model_lock:
+            self.model = model
+            self.model_ready = True
+            self.model_step = int(payload.get("step") or 0)
+            self.model_val_loss = payload.get("val_loss")
+            self.model_source = f"autosave_{stage}.pt"
+        self.ready = False
+        self.full_artifacts_valid = False
+        self._activation_arrays.clear()
+        self._context_record_cache.clear()
+        self._likelihood_cache.clear()
+        self.voronoi_index = {}
+        self.voronoi_analyzer = None
+        self.scorer = None
+        self.cluster_models = {}
+        self.stopped = False
+        self.stop_requested = False
+        self.stop_event.clear()
+        self.state.stage = "idle"
+        self.state.message = (
+            f"Autosave ({stage}, Step {self.model_step}) geladen — bereit zum Weitertrainieren."
+        )
+        self.state.log(
+            f"Autosave {stage} geladen (Step {self.model_step}); "
+            "zum Weitertrainieren „Weiter trainieren“ bzw. den Stage-Button starten."
+        )
+        return {
+            "ok": True,
+            "stage": stage,
+            "step": self.model_step,
+            "readiness": self.readiness(),
+        }
 
     def list_checkpoints(self) -> List[Dict[str, Any]]:
         out: List[Dict[str, Any]] = []

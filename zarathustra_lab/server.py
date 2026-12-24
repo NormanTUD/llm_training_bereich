@@ -113,6 +113,9 @@ class AppHandler(BaseHTTPRequestHandler):
             if path == "/api/training":
                 self._send_json(self._training_payload())
                 return
+            if path == "/api/autosave":
+                self._send_json(self.runtime.autosave_info())
+                return
             if path == "/api/qa":
                 qa_path = Path(self.runtime.config.data.qa_path)
                 rows = read_qa_jsonl(qa_path)
@@ -300,11 +303,27 @@ class AppHandler(BaseHTTPRequestHandler):
                     started = self.runtime.start_pipeline(
                         retrain=False, refresh_data=True, mode="pretrain"
                     )
+                elif action == "resume":
+                    stage = str(body.get("stage", "pretrain"))
+                    if stage not in {"pretrain", "posttrain"}:
+                        raise ValueError("Ungültige Autosave-Stage.")
+                    started = self.runtime.start_pipeline(
+                        retrain=False, mode=stage, resume=True
+                    )
                 else:
                     mode = self.runtime.load_ready_or_idle()
                     self._send_json({"ok": True, "mode": mode, "status": self.runtime.status()})
                     return
                 self._send_json({"ok": True, "started": started, "status": self.runtime.status()})
+                return
+            if path == "/api/autosave/load":
+                result = self.runtime.load_autosave_model(str(body.get("stage", "pretrain")))
+                self._send_json(result)
+                return
+            if path == "/api/autosave/clear":
+                stage = body.get("stage")
+                result = self.runtime.clear_autosaves(str(stage) if stage else None)
+                self._send_json(result)
                 return
             if path == "/api/model/summary":
                 self._send_json(self.runtime.model_summary(body.get("patch")))
@@ -464,8 +483,24 @@ def run_server(runtime: Runtime, host: str, port: int, open_browser: bool = True
     handler = type("BoundAppHandler", (AppHandler,), {"runtime": runtime})
     httpd = ThreadingHTTPServer((host, port), handler)
     httpd.daemon_threads = True
-    url = f"http://{host}:{port}/"
-    print(f"\n[zarathustra] GUI: {url}\n", flush=True)
+    if host in {"0.0.0.0", "::"}:
+        urls = [f"http://127.0.0.1:{port}/"]
+        try:
+            lan_ip = socket.gethostbyname(socket.gethostname())
+            if lan_ip and lan_ip not in {"127.0.0.1", "0.0.0.0"}:
+                urls.append(f"http://{lan_ip}:{port}/")
+        except OSError:
+            pass
+        print(
+            "\n[zarathustra] GUI im Netzwerk erreichbar:\n  "
+            + "\n  ".join(urls)
+            + f"\n  (Bind: {host}:{port})\n",
+            flush=True,
+        )
+        url = urls[-1]
+    else:
+        url = f"http://{host}:{port}/"
+        print(f"\n[zarathustra] GUI: {url}\n", flush=True)
     if open_browser:
         def _open() -> None:
             time.sleep(0.8)

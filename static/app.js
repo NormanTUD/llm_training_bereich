@@ -84,6 +84,8 @@ const S = {
   universeRot: { rx: -0.28, ry: 0.62, zoom: 1 },
   qaLoaded: false,
   qaData: null,
+  autosaveInfo: null,
+  autosavePrompted: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -454,6 +456,9 @@ function initControls() {
   if ($("btnHomeQa")) $("btnHomeQa").addEventListener("click", () => clickTab("qa"));
   if ($("btnHomeOpenQa")) $("btnHomeOpenQa").addEventListener("click", () => clickTab("qa"));
   if ($("btnHomeAsk")) $("btnHomeAsk").addEventListener("click", () => runHomeAsk());
+  if ($("btnAutosaveResume")) $("btnAutosaveResume").addEventListener("click", () => handleAutosave("resume"));
+  if ($("btnAutosaveLoad")) $("btnAutosaveLoad").addEventListener("click", () => handleAutosave("load"));
+  if ($("btnAutosaveDiscard")) $("btnAutosaveDiscard").addEventListener("click", () => handleAutosave("discard"));
   $$(".nav-tile[data-goto]").forEach((btn) => {
     btn.addEventListener("click", () => clickTab(btn.dataset.goto));
   });
@@ -576,6 +581,8 @@ const HP_SCHEMA = [
       { path: "train.grad_clip", label: "Grad Clip", type: "float", min: 0, step: 0.1 },
       { path: "train.patience", label: "Patience (0=aus)", type: "int", min: 0 },
       { path: "train.checkpoint_selection", label: "Aktives Checkpoint", type: "select", options: ["last", "best"] },
+      { path: "train.autosave", label: "Autosave (weiter trainieren)", type: "bool", help: "speichert Modell, Optimizer, RNG und Loss-Kurve" },
+      { path: "train.autosave_interval", label: "Autosave-Intervall", type: "int", min: 1, help: "Steps zwischen Autosaves" },
       { path: "train.num_threads", label: "CPU-Threads", type: "int", min: 1 },
       { path: "train.log_interval", label: "Log-Intervall", type: "int", min: 1 },
       { path: "train.seed", label: "Train-Seed", type: "int", min: 0 },
@@ -847,7 +854,8 @@ function validateDraft() {
   req(num("train.lr_decay") > 0 && num("train.lr_decay") < 1, "train.lr_decay", "LR Decay muss in (0, 1) liegen.");
   req(num("train.lr_patience") >= 1, "train.lr_patience", "LR Stagnation-Steps muss >= 1 sein.");
   req(num("train.lr_stagnation_threshold") >= 0, "train.lr_stagnation_threshold", "Slope-Schwelle muss >= 0 sein.");
-  req(num("train.lr_ema_alpha") > 0 && num("train.lr_ema_alpha") <= 1, "train.lr_ema_alpha", "Slope-EMA Alpha muss in (0, 1] liegen.");
+  req(num("train.lr_ema_alpha") > 0 && num("train.lr_ema_alpha") <= 1, "train.lr_ema_alpha", "Slope-EMA Alpha muss in (0, 1] sein.");
+  req(num("train.autosave_interval") >= 1, "train.autosave_interval", "Autosave-Intervall muss >= 1 sein.");
   req(Array.isArray(cfg.activations.spaces) && cfg.activations.spaces.length > 0, "activations.spaces", "Mindestens einen Space auswählen.");
   req(num("clustering.n_bins") >= 2, "clustering.n_bins", "n_bins muss >= 2 sein.");
   req(num("clustering.pca_grid_dims") >= 2, "clustering.pca_grid_dims", "PCA-Grid-Dims muss >= 2 sein.");
@@ -4462,6 +4470,78 @@ function renderGenAllLayers() {
     <tbody>${rows}</tbody>`;
 }
 
+function hideAutosaveModal() {
+  const m = $("autosaveModal");
+  if (m) m.classList.add("hidden");
+}
+
+async function loadAutosavePrompt() {
+  if (S.autosavePrompted) return;
+  try {
+    const res = await api("/api/autosave");
+    if (!res.available || !res.latest) return;
+    S.autosavePrompted = true;
+    S.autosaveInfo = res.latest;
+    const a = res.latest;
+    const stageLabel = a.stage === "posttrain" ? "Post-Training (Fragen/Antworten)" : "Pre-Training (Text)";
+    const rows = [
+      ["Stage", stageLabel],
+      ["Step", `${a.step ?? "?"} / ${a.max_steps ?? "?"}`],
+      ["Best Val Loss", fmtNum(a.best_val_loss, 4)],
+      ["Letzter Val Loss", fmtNum(a.last_val_loss, 4)],
+      ["Laufzeit", a.elapsed != null ? fmtDuration(a.elapsed) : "–"],
+      ["Gespeichert", a.updated_at || "–"],
+      ["Datei", `${a.file || "autosave"} · ${fmtBytes(a.size || 0)}`],
+    ];
+    if ($("autosaveInfo")) {
+      $("autosaveInfo").innerHTML = rows.map(([k, v]) =>
+        `<div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(String(v ?? "–"))}</div>`
+      ).join("");
+    }
+    if ($("autosaveModal")) $("autosaveModal").classList.remove("hidden");
+  } catch (err) {
+    // Kein Autosave oder Endpoint nicht erreichbar: einfach normal starten.
+  }
+}
+
+async function handleAutosave(action) {
+  const a = S.autosaveInfo;
+  if (!a) {
+    hideAutosaveModal();
+    return;
+  }
+  try {
+    if (action === "resume") {
+      const res = await api("/api/start", {
+        method: "POST",
+        body: JSON.stringify({ action: "resume", stage: a.stage }),
+      });
+      hideAutosaveModal();
+      resetReadyViews();
+      toast("Autosave wiederhergestellt — Training läuft weiter.");
+      pollStatus();
+    } else if (action === "load") {
+      await api("/api/autosave/load", {
+        method: "POST",
+        body: JSON.stringify({ stage: a.stage }),
+      });
+      hideAutosaveModal();
+      toast("Autosave-Modell geladen.");
+      pollStatus();
+    } else if (action === "discard") {
+      await api("/api/autosave/clear", {
+        method: "POST",
+        body: JSON.stringify({ stage: a.stage }),
+      });
+      hideAutosaveModal();
+      toast("Autosave verworfen.");
+      pollStatus();
+    }
+  } catch (err) {
+    toast(String(err.message || err), "error");
+  }
+}
+
 async function loadQaInfo() {
   if (S.qaLoaded && (S.qaData?.count || 0) > 0) return;
   try {
@@ -4531,6 +4611,20 @@ function renderHomeSamples() {
   });
 }
 
+function renderAskResultHtml(res, question) {
+  const generated = (res.tokens || []).filter((t) => t.kind === "generated");
+  const answerHtml = generated.length
+    ? generated.map((t) => {
+        const disp = t.display ?? t.token ?? "";
+        const title = `Token ${t.token_id}${t.token_prob != null ? " · p=" + fmtNum(t.token_prob, 3) : ""}`;
+        return `<span class="qa-answer-token" title="${escapeHtml(title)}">${escapeHtml(disp)}</span>`;
+      }).join(`<span class="token-sep" aria-hidden="true">|</span>`)
+    : `<span class="qa-answer-token">${escapeHtml(res.answer || "–")}</span>`;
+  return `<div class="small muted">Frage</div><div class="mono">${escapeHtml(res.question || question)}</div>` +
+    `<div class="small muted" style="margin-top:8px">Antwort <span class="token-sep-hint">· Token-Grenzen leicht mit |</span></div>` +
+    `<div class="mono qa-answer-tokens">${answerHtml}</div>`;
+}
+
 async function runHomeAsk() {
   const question = ($("homeQuestion")?.value || "").trim();
   if (!question) {
@@ -4548,9 +4642,7 @@ async function runHomeAsk() {
       body: JSON.stringify({ question, max_tokens: 80, temperature: 0.2, seed: 42 }),
     });
     if ($("homeAnswer")) {
-      $("homeAnswer").innerHTML =
-        `<div class="small muted">Frage</div><div class="mono">${escapeHtml(res.question || question)}</div>` +
-        `<div class="small muted" style="margin-top:8px">Antwort</div><div class="mono">${escapeHtml(res.answer || "–")}</div>`;
+      $("homeAnswer").innerHTML = renderAskResultHtml(res, question);
     }
   } catch (err) {
     if ($("homeAnswer")) $("homeAnswer").textContent = String(err.message || err);
@@ -4583,9 +4675,7 @@ async function runAsk() {
         seed: Number($("qaSeed").value) || 42,
       }),
     });
-    $("qaAnswer").innerHTML =
-      `<div class="small muted">Frage</div><div class="mono">${escapeHtml(res.question || question)}</div>` +
-      `<div class="small muted" style="margin-top:8px">Antwort</div><div class="mono">${escapeHtml(res.answer || "–")}</div>`;
+    $("qaAnswer").innerHTML = renderAskResultHtml(res, question);
   } catch (err) {
     $("qaAnswer").textContent = String(err.message || err);
     if (err.readiness) renderReadiness(err.readiness);
@@ -5187,6 +5277,7 @@ document.addEventListener("DOMContentLoaded", () => {
   renderMath();
   loadConfigEditor();
   loadQaInfo();
+  loadAutosavePrompt();
   pollStatus();
   setInterval(pollStatus, 1200);
 });

@@ -15,6 +15,7 @@ from typing import Any, Dict, Optional
 
 from .clustering import cluster_sweep
 from .pipeline import Runtime
+from .qa import read_qa_jsonl
 from .tokenizer import decode_token_displays, load_token_data
 from .utils import jsonable, read_json
 
@@ -111,6 +112,31 @@ class AppHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/training":
                 self._send_json(self._training_payload())
+                return
+            if path == "/api/qa":
+                qa_path = Path(self.runtime.config.data.qa_path)
+                rows = read_qa_jsonl(qa_path)
+                limit = max(1, min(50, self._qint(q, "limit", 8)))
+                samples = []
+                if rows:
+                    step = max(1, len(rows) // limit)
+                    samples = [
+                        {
+                            "question": rows[(i * step) % len(rows)]["question"],
+                            "answer": rows[(i * step) % len(rows)]["answer"],
+                            "kind": rows[(i * step) % len(rows)].get("kind"),
+                        }
+                        for i in range(min(limit, len(rows)))
+                    ]
+                meta = read_json(self.runtime.run_dir / "qa_meta.json", default={})
+                self._send_json(
+                    {
+                        "count": len(rows),
+                        "qa_path": str(qa_path),
+                        "meta": meta,
+                        "samples": samples,
+                    }
+                )
                 return
             if path == "/api/spaces":
                 self._send_json(self.runtime.space_list())

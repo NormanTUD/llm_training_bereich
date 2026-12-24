@@ -82,6 +82,8 @@ const S = {
   universeShowPaths: true,
   universeShowLabels: true,
   universeRot: { rx: -0.28, ry: 0.62, zoom: 1 },
+  qaLoaded: false,
+  qaData: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -246,6 +248,7 @@ function initTabs() {
       $$("#tabs button").forEach((b) => b.classList.toggle("active", b === btn));
       $$(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tab}`));
       renderMath($(`tab-${tab}`));
+      if (tab === "qa") loadQaInfo();
       if (tab === "space" && S.points) renderSpaceCharts();
       if (tab === "voronoi") {
         if (S.voronoiLayerData) renderVoronoi();
@@ -4218,6 +4221,50 @@ function renderGenAllLayers() {
     <tbody>${rows}</tbody>`;
 }
 
+async function loadQaInfo() {
+  if (S.qaLoaded && (S.qaData?.count || 0) > 0) return;
+  try {
+    const res = await api("/api/qa?limit=12");
+    S.qaData = res;
+    S.qaLoaded = (res.count || 0) > 0;
+    const count = res.count ?? 0;
+    if ($("qaDatasetBadge")) $("qaDatasetBadge").textContent = `${count} Fragen/Antworten`;
+    if ($("qaDatasetHint")) {
+      const meta = res.meta || {};
+      $("qaDatasetHint").textContent = meta.n_train != null
+        ? `${meta.n_train} Train / ${meta.n_val} Val · max. ${meta.example_tokens_max ?? "?"} Tokens`
+        : "";
+    }
+    renderQaSamples();
+  } catch (err) {
+    if ($("qaDatasetBadge")) $("qaDatasetBadge").textContent = "QA nicht verfügbar";
+    if ($("qaSamples")) $("qaSamples").innerHTML = `<p class="hint">${escapeHtml(String(err.message || err))}</p>`;
+  }
+}
+
+function renderQaSamples() {
+  const wrap = $("qaSamples");
+  if (!wrap) return;
+  const samples = S.qaData?.samples || [];
+  if (!samples.length) {
+    wrap.innerHTML = `<p class="hint">Keine Beispielfragen gefunden.</p>`;
+    return;
+  }
+  wrap.innerHTML = samples.map((s, i) => `
+    <button class="qa-sample" data-index="${i}" title="Beispielantwort: ${escapeHtml(s.answer || "")}">
+      <span class="qa-sample-q">${escapeHtml(s.question || "")}</span>
+      <span class="qa-sample-meta">${escapeHtml(s.kind || "Frage")}</span>
+    </button>`).join("");
+  $$(".qa-sample", wrap).forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const sample = samples[Number(btn.dataset.index)];
+      if (!sample) return;
+      $("qaQuestion").value = sample.question;
+      runAsk();
+    });
+  });
+}
+
 async function runAsk() {
   const question = ($("qaQuestion").value || "").trim();
   if (!question) {
@@ -4842,6 +4889,7 @@ document.addEventListener("DOMContentLoaded", () => {
   initControls();
   renderMath();
   loadConfigEditor();
+  loadQaInfo();
   pollStatus();
   setInterval(pollStatus, 1200);
 });

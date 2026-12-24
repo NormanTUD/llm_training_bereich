@@ -192,8 +192,9 @@ python3 zarathustra.py --ask "Was sagt der Text über Zarathustra?"
 python3 zarathustra.py --ask          # interaktiv
 ```
 
-In der GUI gibt es dafür im Generator-Tab den Kasten **„Frage an das Modell
-(Stufe 2)“**; per HTTP ist es `POST /api/ask` mit `{"question": "..."}`.
+In der GUI gibt es dafür den eigenen Tab **„Fragen“** (direkt neben *Pipeline*)
+mit Fragefeld, Antwortausgabe und klickbaren Beispielfragen aus dem Datensatz;
+per HTTP ist es `POST /api/ask` mit `{"question": "..."}`.
 
 Die beiden Stufen speichern ihre Checkpoints getrennt als
 `model_stage1_best.pt` / `model_stage2_best.pt`; das aktive Modell

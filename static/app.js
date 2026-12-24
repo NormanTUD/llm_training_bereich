@@ -89,6 +89,7 @@ const S = {
   gpuSmiLoading: false,
   gpuHistory: [],
   gpuHistoryStart: null,
+  lastGpu: null,
   runs: [],
   nextStepAction: null,
   networkInfo: null,
@@ -503,6 +504,13 @@ function initControls() {
   if ($("btnFlowQa")) $("btnFlowQa").addEventListener("click", () => clickTab("qa"));
   if ($("btnRunsReload")) $("btnRunsReload").addEventListener("click", loadRuns);
   if ($("btnCompareRuns")) $("btnCompareRuns").addEventListener("click", renderRunComparison);
+  if ($("btnToggleSidebar")) $("btnToggleSidebar").addEventListener("click", () => {
+    const shell = document.querySelector(".app-shell");
+    if (!shell) return;
+    const collapsed = shell.classList.toggle("sidebar-collapsed");
+    try { localStorage.setItem("zara_sidebar", collapsed ? "0" : "1"); } catch (e) {}
+    setTimeout(() => window.dispatchEvent(new Event("resize")), 120);
+  });
   if ($("btnQaSearch")) $("btnQaSearch").addEventListener("click", () => loadQaBrowser(true));
   if ($("btnQaReset")) $("btnQaReset").addEventListener("click", () => {
     if ($("qaSearchInput")) $("qaSearchInput").value = "";
@@ -1912,6 +1920,21 @@ function renderStatus(st) {
   badge.className = "badge " + (st.error ? "err" : st.ready || st.live?.ready ? "ok" : st.stopped || st.stop_requested || st.model_ready || st.running ? "warn" : "");
   $("statusMessage").textContent = st.message || "";
   $("deviceBadge").textContent = `${st.device || "?"} · ${st.run_dir || ""}`;
+  const topbar = document.querySelector(".topbar");
+  if (topbar) topbar.style.setProperty("--progress", String(Math.max(0, Math.min(1, Number(st.overall_progress || 0)))));
+  const extra = st.extra || {};
+  const dot = $("liveDot");
+  if (dot) {
+    dot.className = "live-dot" + (st.error ? " err" : st.running ? " running" : st.ready || st.model_ready ? " ok" : "");
+  }
+  if ($("tickerMain")) $("tickerMain").textContent = st.message || st.stage || "Idle";
+  if ($("tickerStep")) $("tickerStep").textContent = extra.step != null ? `Step ${extra.step}` : "Step –";
+  if ($("tickerLoss")) $("tickerLoss").textContent = extra.train_loss != null ? `Loss ${fmtNum(extra.train_loss, 4)}` : "Loss –";
+  if ($("tickerVal")) $("tickerVal").textContent = extra.val_loss != null ? `Val ${fmtNum(extra.val_loss, 4)}` : "Val –";
+  if ($("tickerLr")) $("tickerLr").textContent = extra.lr != null ? `LR ${Number(extra.lr).toExponential(2)}` : "LR –";
+  if ($("tickerGpu") && S.lastGpu) {
+    $("tickerGpu").textContent = `GPU ${fmtNum(S.lastGpu.util, 0)}% · VRAM ${S.lastGpu.vram.toFixed(0)}%`;
+  }
   $("elapsedBadge").textContent = fmtDuration(st.elapsed);
   $("overallProgress").style.width = `${100 * (st.overall_progress || 0)}%`;
   $("overallProgressLabel").textContent = `${Math.round(100 * (st.overall_progress || 0))}%`;
@@ -5251,16 +5274,33 @@ async function refreshGpuSmi() {
         powerPct,
       });
       if (S.gpuHistory.length > 180) S.gpuHistory.splice(0, S.gpuHistory.length - 180);
+      S.lastGpu = {
+        util: Number(g.utilization_gpu) || 0,
+        memBus: Number(g.utilization_memory) || 0,
+        vram: vramPct,
+        temp: g.temperature_c != null ? Number(g.temperature_c) : null,
+        power: g.power_draw_w != null ? Number(g.power_draw_w) : null,
+      };
+      if ($("tickerGpu")) {
+        $("tickerGpu").textContent = `GPU ${fmtNum(S.lastGpu.util, 0)}% · VRAM ${S.lastGpu.vram.toFixed(0)}%`;
+      }
       if ($("gpuSmiLive")) {
-        const tile = (label, value) => `<div class="gpu-live-stat"><div class="lbl">${escapeHtml(label)}</div><div class="val">${escapeHtml(value)}</div></div>`;
-        $("gpuSmiLive").innerHTML = [
-          tile("GPU-Auslastung", `${fmtNum(g.utilization_gpu, 0)} %`),
-          tile("Speicherbus", `${fmtNum(g.utilization_memory, 0)} %`),
-          tile("VRAM", `${vramPct.toFixed(0)} % (${used.toFixed(0)} MB)`),
-          tile("Temperatur", g.temperature_c != null ? `${fmtNum(g.temperature_c, 0)} °C` : "–"),
-          tile("Power", g.power_draw_w != null ? `${fmtNum(g.power_draw_w, 0)} W` : "–"),
-          tile("Fan", g.fan_percent != null ? `${fmtNum(g.fan_percent, 0)} %` : "–"),
-        ].join("");
+        const gauge = (pct, label, cls = "") => {
+          const v = Math.max(0, Math.min(100, Number(pct) || 0));
+          return `<div class="gpu-gauge ${cls}" style="--pct:${v.toFixed(1)}"><div class="gpu-gauge-inner"><b>${fmtNum(v, 0)}%</b><span>${escapeHtml(label)}</span></div></div>`;
+        };
+        const sub = (label, value) => `<div class="gpu-sub-stat"><div class="lbl">${escapeHtml(label)}</div><div class="val">${escapeHtml(value)}</div></div>`;
+        $("gpuSmiLive").innerHTML = `
+          <div class="gpu-gauge-row">
+            ${gauge(g.utilization_gpu, "GPU")}
+            ${gauge(g.utilization_memory, "Speicher", "blue")}
+            ${gauge(vramPct, "VRAM", "violet")}
+          </div>
+          <div class="gpu-sub-stats">
+            ${sub("Temp", g.temperature_c != null ? `${fmtNum(g.temperature_c, 0)} °C` : "–")}
+            ${sub("Power", g.power_draw_w != null ? `${fmtNum(g.power_draw_w, 0)} W` : "–")}
+            ${sub("VRAM", `${used.toFixed(0)} / ${total.toFixed(0)} MB`)}
+          </div>`;
       }
       renderGpuHistoryChart();
     }
@@ -6100,6 +6140,11 @@ function stopPlay() {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
+  try {
+    if (localStorage.getItem("zara_sidebar") === "0") {
+      document.querySelector(".app-shell")?.classList.add("sidebar-collapsed");
+    }
+  } catch (e) {}
   initTabs();
   initControls();
   renderMath();

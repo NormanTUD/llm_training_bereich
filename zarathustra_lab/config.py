@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Type, TypeVar, get_type_hints
 
 
-CONFIG_REVISION = 22
+CONFIG_REVISION = 23
 
 GUTENBERG_URLS = [
     "https://gutenberg.pglaf.org/7/2/0/7205/7205-0.txt",
@@ -98,7 +98,7 @@ class TrainConfig:
     epoch_sampler: bool = True
     patience: int = 5
     convergence_stop: bool = True
-    convergence_patience: int = 4
+    convergence_patience: int = 3
     resume_extra_steps_when_done: int = 500
     min_improvement_abs: float = 0.002
     min_improvement_rel: float = 0.001

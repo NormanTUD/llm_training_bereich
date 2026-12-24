@@ -1167,17 +1167,25 @@ def train_model(
                 )
                 improvement = previous_best - score
                 val_significant = improvement > required
-                significant = bool(val_significant or train_significant)
+                # Generalization is what counts: do not let slowly drifting train loss
+                # keep an overfitting run alive forever.
+                significant = bool(val_significant)
                 if significant:
                     stale = 0
                     significant_improvements += 1
                     _log(
                         state,
-                        f"{log_label}: signifikante Verbesserung "
-                        f"(val Δ {improvement:.5f}/{required:.5f}, train_sig={train_significant}).",
+                        f"{log_label}: signifikante Val-Verbesserung "
+                        f"(Δ {improvement:.5f} > {required:.5f}, train_sig={train_significant}).",
                     )
                 else:
                     stale += 1
+                    if train_significant:
+                        _log(
+                            state,
+                            f"{log_label}: Train-Loss verbessert sich noch, aber Val-Loss "
+                            f"nicht signifikant (stale={stale}/{convergence_patience}).",
+                        )
             else:
                 significant = improved_strict
                 if significant:
@@ -1185,28 +1193,6 @@ def train_model(
                     significant_improvements += 1
                 else:
                     stale += 1
-            if (
-                convergence_stop
-                and adaptive_lr
-                and previous_best is not None
-                and math.isfinite(score)
-                and score > previous_best + max(
-                    min_improvement_abs,
-                    min_improvement_rel * max(abs(previous_best), 1e-6),
-                )
-                and lr_current > lr_min * 1.001
-            ):
-                new_lr = max(lr_min, lr_current * lr_decay)
-                lr_reductions += 1
-                _log(
-                    state,
-                    f"{log_label}: Val-Loss schlechter als Bestwert ({score:.5f} > {previous_best:.5f}) — "
-                    f"LR reduziert auf {new_lr:.2e}.",
-                )
-                lr_current = new_lr
-                val_stagnation = 0
-                stagnation_steps = 0
-                lr_cooldown = max(1, lr_patience // 2)
             if convergence_stop:
                 if stale >= convergence_patience:
                     stopped_early = True

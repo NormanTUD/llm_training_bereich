@@ -179,6 +179,7 @@
         </div>
         <div class="row gap" style="margin-bottom:10px">
           <button id="btnHomePretrain" class="btn primary">Pre-Training starten</button>
+          <button id="btnHomeResumePretrain" class="btn ghost" disabled>Weiter trainieren</button>
           <span class="hint" id="homePreHint">Manueller Start, unabhängig von Stufe 2.</span>
         </div>
         <canvas id="homePreLossChart" class="chart"></canvas>
@@ -194,6 +195,7 @@
         </div>
         <div class="row gap" style="margin-bottom:10px">
           <button id="btnHomePosttrain" class="btn primary">Post-Training starten</button>
+          <button id="btnHomeResumePosttrain" class="btn ghost" disabled>Weiter trainieren</button>
           <span class="hint" id="homePostHint">Startet erst auf Klick und nutzt das Pre-Training als Basis.</span>
         </div>
         <canvas id="homePostLossChart" class="chart"></canvas>
@@ -313,6 +315,7 @@
             <button id="btnRetrain" class="btn danger">Pre-Training neu</button>
             <button id="btnRefreshData" class="btn ghost">Daten laden &amp; Pre-Training</button>
             <button id="btnAnalyzeFull" class="btn">Analyse auf allen Daten</button>
+            <button id="btnResumeLast" class="btn">Weiter trainieren</button>
             <button id="btnWarmStart" class="btn ghost">Aus geladenem Modell neu</button>
             <button id="btnStop" class="btn danger" disabled>Stoppen</button>
             <button id="btnExplainer" class="btn ghost">Explainer</button>

@@ -1920,6 +1920,28 @@ class Runtime:
         write_json(self.run_dir / "run_history.json", rows[-200:])
         return item
 
+    def autosave_summary(self) -> Dict[str, Any]:
+        out: Dict[str, Any] = {}
+        for stage in ("pretrain", "posttrain"):
+            sidecar = read_json(self.run_dir / f"autosave_{stage}.json", default={})
+            path = self.run_dir / f"autosave_{stage}.pt"
+            if not sidecar or not path.exists():
+                continue
+            out[stage] = {
+                "stage": stage,
+                "step": sidecar.get("step"),
+                "max_steps": sidecar.get("max_steps"),
+                "status": sidecar.get("status"),
+                "completed": sidecar.get("completed"),
+                "best_val_loss": sidecar.get("best_val_loss"),
+                "last_val_loss": sidecar.get("last_val_loss"),
+                "elapsed": sidecar.get("elapsed"),
+                "updated_at": sidecar.get("updated_at"),
+                "saved_at_ts": sidecar.get("saved_at_ts"),
+                "size": path.stat().st_size,
+            }
+        return out
+
     def autosave_info(self) -> Dict[str, Any]:
         items: List[Dict[str, Any]] = []
         for stage in ("pretrain", "posttrain"):
@@ -2461,6 +2483,7 @@ class Runtime:
             "auto_steps_from_batch": auto_steps_cfg,
             "device": str(self.device),
         }
+        snap["autosaves"] = self.autosave_summary()
         snap["analysis_pending"] = bool(self.analysis_pending)
         snap["analysis_active"] = bool(self.analysis_active)
         snap["analysis_ready"] = bool(self.ready)

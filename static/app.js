@@ -519,6 +519,9 @@ function initControls() {
   if ($("btnNextStep")) $("btnNextStep").addEventListener("click", () => {
     if (typeof S.nextStepAction === "function") S.nextStepAction();
   });
+  if ($("btnHomeResumePretrain")) $("btnHomeResumePretrain").addEventListener("click", () => resumeStageFromButton("pretrain"));
+  if ($("btnHomeResumePosttrain")) $("btnHomeResumePosttrain").addEventListener("click", () => resumeStageFromButton("posttrain"));
+  if ($("btnResumeLast")) $("btnResumeLast").addEventListener("click", resumeLatestTraining);
   if ($("btnWarmStart")) $("btnWarmStart").addEventListener("click", () => applyDraftAndStart("warmstart"));
   if ($("btnRunExport")) $("btnRunExport").addEventListener("click", exportRunZip);
   if ($("importRunFile")) $("importRunFile").addEventListener("change", importRunZip);
@@ -1305,6 +1308,46 @@ async function startFullAnalysis() {
   }
 }
 
+async function startResumeStage(stage, extraSteps = 0) {
+  try {
+    const res = await api("/api/start", {
+      method: "POST",
+      body: JSON.stringify({ action: "resume", stage, extra_steps: Math.max(0, Number(extraSteps) || 0) }),
+    });
+    resetReadyViews();
+    toast(
+      extraSteps > 0
+        ? `${stage === "posttrain" ? "Post-Training" : "Pre-Training"}: weiter +${extraSteps} Steps.`
+        : `${stage === "posttrain" ? "Post-Training" : "Pre-Training"}: weiter ab gespeichertem Step.`
+    );
+    pollStatus();
+  } catch (err) {
+    if (err.readiness) renderReadiness(err.readiness);
+    toast(`Weitertrainieren fehlgeschlagen: ${err.message || err}`, "error");
+  }
+}
+
+function resumeStageFromButton(stage) {
+  const info = S.status?.autosaves?.[stage];
+  if (!info) {
+    toast("Kein Autosave für diese Stufe vorhanden.", "error");
+    return;
+  }
+  const done = info.completed || String(info.status || "") === "finished" || (info.step != null && info.max_steps != null && Number(info.step) >= Number(info.max_steps));
+  startResumeStage(stage, done ? 500 : 0);
+}
+
+function resumeLatestTraining() {
+  const autos = S.status?.autosaves || {};
+  const items = Object.values(autos).filter(Boolean);
+  if (!items.length) {
+    toast("Kein Autosave vorhanden.", "error");
+    return;
+  }
+  items.sort((a, b) => Number(b.saved_at_ts || 0) - Number(a.saved_at_ts || 0));
+  resumeStageFromButton(items[0].stage);
+}
+
 function renderWorkflow(st) {
   const stages = st.training_stages || {};
   const running = !!st.running;
@@ -1723,6 +1766,21 @@ function renderHomeStageCard(st, stageKey) {
       ? (isPre ? "Pre-Training neu starten" : "Post-Training neu starten")
       : (isPre ? "Pre-Training starten" : "Post-Training starten");
   }
+  const resumeBtn = $(isPre ? "btnHomeResumePretrain" : "btnHomeResumePosttrain");
+  const autoInfo = (st.autosaves || {})[stageKey];
+  if (resumeBtn) {
+    resumeBtn.disabled = running || !autoInfo;
+    if (autoInfo) {
+      const done = autoInfo.completed || String(autoInfo.status || "") === "finished" || (autoInfo.step != null && autoInfo.max_steps != null && Number(autoInfo.step) >= Number(autoInfo.max_steps));
+      resumeBtn.textContent = done
+        ? `Weiter (+500, ab Step ${autoInfo.step ?? "?"})`
+        : `Weiter trainieren (ab Step ${autoInfo.step ?? "?"})`;
+      resumeBtn.title = `Autosave: Step ${autoInfo.step ?? "?"}/${autoInfo.max_steps ?? "?"} · ${autoInfo.status || "?"}`;
+    } else {
+      resumeBtn.textContent = "Weiter trainieren";
+      resumeBtn.title = "Kein Autosave vorhanden";
+    }
+  }
   const hint = $(`${prefix}Hint`);
   if (hint) {
     if (active) {
@@ -1937,6 +1995,11 @@ function renderStatus(st) {
   if ($("btnStop")) {
     $("btnStop").disabled = !st.running && !r.live_running;
     $("btnStop").textContent = st.stop_requested ? "Stop angefordert ..." : "Stoppen";
+  }
+  if ($("btnResumeLast")) {
+    const anyAuto = Object.keys(st.autosaves || {}).length > 0;
+    $("btnResumeLast").disabled = busy || !anyAuto;
+    $("btnResumeLast").title = anyAuto ? "Weitertrainieren ab letztem Autosave" : "Kein Autosave vorhanden";
   }
   if ($("btnSaveCheckpoint")) $("btnSaveCheckpoint").disabled = !st.model_ready;
   if ($("btnLiveSample")) $("btnLiveSample").disabled = !st.model_ready || !!r.live_running;

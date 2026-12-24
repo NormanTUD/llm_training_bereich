@@ -457,6 +457,8 @@ function initControls() {
   if ($("btnHomeQa")) $("btnHomeQa").addEventListener("click", () => clickTab("qa"));
   if ($("btnHomeOpenQa")) $("btnHomeOpenQa").addEventListener("click", () => clickTab("qa"));
   if ($("btnHomeAsk")) $("btnHomeAsk").addEventListener("click", () => runHomeAsk());
+  if ($("btnHomeAnalyze")) $("btnHomeAnalyze").addEventListener("click", startFullAnalysis);
+  if ($("btnAnalyzeFull")) $("btnAnalyzeFull").addEventListener("click", startFullAnalysis);
   if ($("btnAutosaveResume")) $("btnAutosaveResume").addEventListener("click", () => handleAutosave("resume"));
   if ($("btnAutosaveLoad")) $("btnAutosaveLoad").addEventListener("click", () => handleAutosave("load"));
   if ($("btnAutosaveDiscard")) $("btnAutosaveDiscard").addEventListener("click", () => handleAutosave("discard"));
@@ -1208,6 +1210,18 @@ async function pollStatus() {
   }
 }
 
+async function startFullAnalysis() {
+  try {
+    const res = await api("/api/analysis/run", { method: "POST", body: JSON.stringify({}) });
+    resetReadyViews();
+    toast(res.message || "Analyse auf allen Daten gestartet.");
+    pollStatus();
+  } catch (err) {
+    if (err.readiness) renderReadiness(err.readiness);
+    toast(`Analyse fehlgeschlagen: ${err.message || err}`, "error");
+  }
+}
+
 function renderHomeStatus(st) {
   if (!st) return;
   const set = (id, value) => { if ($(id)) $(id).textContent = String(value ?? "–"); };
@@ -1219,13 +1233,17 @@ function renderHomeStatus(st) {
       ? "Gestoppt"
       : st.stop_requested
         ? "Stoppt ..."
-        : st.ready
-          ? "Bereit"
-          : st.live?.ready
-            ? "Live bereit"
-            : st.model_ready
-              ? "Modell bereit"
-              : (st.stage || "idle");
+        : st.analysis_active
+          ? "Analyse läuft"
+          : st.ready
+            ? "Bereit"
+            : st.analysis_pending
+              ? "Analyse ausstehend"
+              : st.live?.ready
+                ? "Live bereit"
+                : st.model_ready
+                  ? "Modell bereit"
+                  : (st.stage || "idle");
   set("homeStatusValue", label);
   set("homeStageValue", `${st.stage || "idle"} · ${st.message || ""}`);
   set("homeModelValue", st.model_ready ? `Step ${st.model_step ?? "?"}` : "nicht geladen");
@@ -1285,6 +1303,14 @@ function renderHomeStatus(st) {
   const busy = !!st.running;
   ["btnHomeLoad", "btnHomePretrain", "btnHomePosttrain"].forEach((id) => {
     if ($(id)) $(id).disabled = busy;
+  });
+  const analysisBusy = busy || !!st.analysis_active;
+  ["btnHomeAnalyze", "btnAnalyzeFull"].forEach((id) => {
+    if (!$(id)) return;
+    $(id).disabled = analysisBusy || !!st.ready;
+    $(id).textContent = st.analysis_active
+      ? "Analyse läuft ..."
+      : (st.ready ? "Analyse bereits berechnet" : "Analyse auf allen Daten");
   });
   if ($("btnHomeStop")) {
     $("btnHomeStop").disabled = !st.running && !r.live_running;

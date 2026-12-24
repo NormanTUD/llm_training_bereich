@@ -337,6 +337,21 @@ class AppHandler(BaseHTTPRequestHandler):
                 result = self.runtime.trigger_live_build(full=bool(body.get("full", False)))
                 self._send_json(result)
                 return
+            if path == "/api/analysis/run":
+                started = self.runtime.start_full_analysis()
+                self._send_json(
+                    {
+                        "ok": True,
+                        "started": bool(started),
+                        "message": (
+                            "Analyse auf allen Daten gestartet."
+                            if started
+                            else "Es läuft bereits ein Lauf."
+                        ),
+                        "status": self.runtime.status(),
+                    }
+                )
+                return
             if path == "/api/checkpoints/save":
                 result = self.runtime.save_checkpoint(str(body.get("name", "")))
                 self._send_json(result)

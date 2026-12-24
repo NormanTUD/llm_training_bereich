@@ -311,12 +311,14 @@ Die Pipeline hat diese Stages:
    `float16`-Memmap gespeichert.
 5. **Statistik**: per-Dimension min/max/mean/std/Quantile, PCA, globale
    Distanzverteilung, kNN-Kalibrierung.
-6. **Cluster**: Grid/Voronoi/k-Means für jeden Space/Layer.
-7. **Metriken**: Novelty-Scores für eine Trainingsstichprobe und den Holdout.
-8. **Voronoi**: Exakte Punkt-Seeds für alle Trainingspunkte der in
+6. **Cluster** *(manuell über „Analyse auf allen Daten“)*: Grid/Voronoi/k-Means
+   für jeden Space/Layer.
+7. **Metriken** *(manuell)*: Novelty-Scores für Training und Holdout.
+8. **Voronoi** *(manuell)*: Exakte Punkt-Seeds für alle Trainingspunkte der in
    `voronoi.spaces` gewählten Spaces (Default: `residual`, `mlp`) plus grobe
    k-Means-Regionen pro Layer, inkl. Occupancy und Distanzverteilung.
-9. **Bereit**: GUI, Generator und Voronoi-Analyse können geladen werden.
+9. **Bereit**: Nach dem manuellen Analyse-Lauf sind GUI, Generator und
+   Voronoi-Analyse vollständig geladen.
 
 Jeder Schritt wird im Pipeline-Tab live angezeigt. Logs stehen in
 `runs/default/pipeline.log`.
@@ -389,9 +391,14 @@ Default (CPU-tauglich, aber auf Memorieren des Beispielsatzes ausgelegt):
 - `patience = 0` (kein vorzeitiges Early Stopping)
 - Aktives Checkpoint: `best` (das Modell mit dem besten Val-Loss; `last` ist
   weiter über die Modellbibliothek ladbar)
-- **Live-Feature-Space standardmäßig aus** (`live.enabled = false`): Aktivierungen,
-  Cluster, Metriken und Voronoi werden erst einmal am Ende auf allen Daten
-  berechnet, nicht nach jedem Trainings-Checkpoint.
+- **Live-Feature-Space standardmäßig aus** (`live.enabled = false`):
+  Aktivierungen, Cluster, Metriken und Voronoi werden weder nach jedem
+  Trainings-Checkpoint noch automatisch nach dem Training berechnet. Nach dem
+  Training erscheint der Status „Analyse ausstehend“ und der Button
+  **„Analyse auf allen Daten“** (Startseite + Pipeline-Tab) geht den kompletten
+  Trainingskorpus einmal durch und baut Statistik, Cluster, Metriken und
+  Voronoi. Ist die Analyse schon berechnet, zeigt der Button das an und bleibt
+  deaktiviert.
 - Val-Anteil 8%
 
 Diese Defaults sind bewusst größer als der frühere Mini-Smoke-Test. Ziel ist,

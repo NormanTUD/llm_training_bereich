@@ -59,7 +59,30 @@ def _bootstrap() -> None:
 
 
 if __name__ == "__main__":
-    _bootstrap()
-    from zarathustra_lab.cli import main
+    try:
+        _bootstrap()
+        from zarathustra_lab.cli import main
 
-    main()
+        raise SystemExit(main())
+    except KeyboardInterrupt:
+        # Ctrl+C during startup/import/training should be clean, never a traceback.
+        sys.stderr.write("\n[zarathustra] Abgebrochen (Strg+C).\n")
+        raise SystemExit(130)
+    except BrokenPipeError:
+        raise SystemExit(0)
+    except SystemExit:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        sys.stderr.write(
+            "\n[zarathustra] Start/Programm abgebrochen: "
+            f"{type(exc).__name__}: {exc}\n"
+        )
+        if os.environ.get("ZARA_DEBUG") == "1":
+            import traceback
+
+            traceback.print_exc()
+        else:
+            sys.stderr.write(
+                "Hinweis: Für vollständigen Traceback setze ZARA_DEBUG=1.\n"
+            )
+        raise SystemExit(1)

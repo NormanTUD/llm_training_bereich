@@ -25,7 +25,23 @@ einfach mit `python3` ausführen kannst.
   Badges und passenden Buttons je Schritt.
 - **Run-Historie & Vergleich:** jeder Pre-/Post-/Analyse-Lauf wird mit Loss,
   Perplexity, Dauer, Batch, Parametern sowie QA-Token-Accuracy, Exact-Match und
-  QA-Perplexity protokolliert; im Training-Tab lassen sich zwei Runs vergleichen.
+  QA-Perplexity protokolliert (inkl. Aufschlüsselung nach Fragetyp und
+  clean/noisy); im Training-Tab lassen sich zwei Runs vergleichen.
+- **Sauberes QA-Training:** Stage 2 nutzt Beispiel-Batching mit Padding und
+  Answer-Only-Maske (keine zufälligen Fenster ohne Antwort-Tokens), Epochen-
+  Sampler und deterministische Val-Auswertung.
+- **Val-basierte Trainingssteuerung:** Early Stopping (`patience = 5`) und
+  zusätzliche LR-Reduktion bei stagnierendem Val-Loss-Slope.
+- **Weiter trainieren (+N Steps):** Im Autosave-Dialog können zusätzliche Steps
+  angegeben werden; Modell, Optimizer, RNG, Sampler, LR-Zustand und Loss-Kurve
+  werden exakt fortgesetzt. `max_steps`/`qa_max_steps` blockieren das nicht mehr.
+- **QA-Browser, Presets, Import/Export:** Suche/Filter im QA-Datensatz mit
+  Quellabsatz, Config-Presets (Schnell/CPU/GPU/Qualität) sowie Config-Export
+  und -Import im Pipeline-Tab.
+- **Analyse-Cache:** Aktivierungen, Stats, Cluster, Metriken und Voronoi werden
+  per Fingerprint gecacht und bei unverändertem Modell/Config wiederverwendet.
+- **Netzwerk-Schutz:** optionaler `server.auth_token`; wenn gesetzt, sind alle
+  `/api/*`-Endpunkte token-geschützt (`X-Auth-Token` oder `?token=...`).
 - Trainingsdaten: Zarathustra von Project Gutenberg (mit Spiegeln und lokalem
   Fallback), inklusive bereinigter Text, Paragraph-Split und Holdout.
 - Aktivierungen pro Layer:
@@ -239,6 +255,15 @@ Val-Loss und Zeitpunkt. Dort kann man **wiederherstellen & weiter trainieren**
 (exakt ab dem gespeicherten Schritt), **nur das Modell laden** oder den
 Autosave **verwerfen**. Der Autosave wird auch während des Trainings
 aktualisiert, sodass die Loss-Kurve nach einem Neustart erhalten bleibt.
+
+## Tests
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+Die Tests prüfen Config-Defaults, QA-Dataset/Masken, Answer-Only-Training,
+Autosave/Resume mit +N Steps und QA-Eval-Metriken.
 
 ## Voraussetzungen
 
@@ -1005,6 +1030,9 @@ Wichtige Felder:
 | `train.batch_ram_fraction` | RAM-Anteil für Auto-Batch (Default 0.7 = 70 %) |
 | `train.batch_size_max` | Obergrenze für Auto-Batch (Default 512) |
 | `train.gpu_memory_fraction` | Ziel-VRAM-Anteil auf GPU (Default 0.8 = 80 %) |
+| `train.epoch_sampler` | Epochen-Sampler ohne Zurücklegen |
+| `train.val_lr_patience` / `val_lr_stagnation_threshold` | Val-basierte LR-Reduktion |
+| `server.auth_token` | Optionaler API-Token für Netzwerkbetrieb |
 | `train.device` | `auto`, `cpu`, `cuda`, `mps` |
 | `activations.spaces` | zu extrahierende Spaces |
 | `activations.mlp_mode` | `hidden` oder `out` |

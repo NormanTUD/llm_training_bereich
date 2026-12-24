@@ -684,7 +684,7 @@ def build_qa_sequences(config: Any, tokenizer: Any, log=print) -> Dict[str, Any]
     if over_ctx:
         log(
             f"QA-Hinweis: {over_ctx} Beispiele sind länger als der Kontext ({ctx} Tokens) "
-            "und werden beim Training im Fenster abgeschnitten."
+            "und werden beim Training linksbündig auf den Kontext gekürzt."
         )
     return {
         "train_ids": np.asarray(train_ids, dtype=np.int32),

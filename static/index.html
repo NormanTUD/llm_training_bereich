@@ -24,22 +24,164 @@
   </div>
 </header>
 
-<nav class="tabs" id="tabs">
-  <button data-tab="pipeline" class="active">Pipeline</button>
-  <button data-tab="qa">Fragen</button>
-  <button data-tab="data">Daten &amp; Tokens</button>
-  <button data-tab="model">Modell</button>
-  <button data-tab="training">Training</button>
-  <button data-tab="layerpca">PCA · Alle Layer</button>
-  <button data-tab="space">Feature Space · Einzellayer</button>
-  <button data-tab="voronoi">Voronoi · Regionen</button>
-  <button data-tab="generator">Generator</button>
-  <button data-tab="formulas">Formeln &amp; Methodik</button>
+<div class="app-shell">
+<nav class="tabs sidebar-nav" id="tabs" aria-label="Hauptnavigation">
+  <div class="nav-group">
+    <div class="nav-group-label">Start</div>
+    <button data-tab="home" class="active">Übersicht</button>
+    <button data-tab="qa">Fragen &amp; Antworten</button>
+  </div>
+  <div class="nav-group">
+    <div class="nav-group-label">Training</div>
+    <button data-tab="pipeline">Pipeline &amp; Steuerung</button>
+    <button data-tab="training">Loss &amp; Historie</button>
+    <button data-tab="generator">Text-Generator</button>
+  </div>
+  <div class="nav-group">
+    <div class="nav-group-label">Daten &amp; Modell</div>
+    <button data-tab="data">Daten &amp; Tokens</button>
+    <button data-tab="model">Modell &amp; Checkpoints</button>
+  </div>
+  <div class="nav-group">
+    <div class="nav-group-label">Analyse</div>
+    <button data-tab="layerpca">PCA · Alle Layer</button>
+    <button data-tab="space">Feature Space · Layer</button>
+    <button data-tab="voronoi">Voronoi · Regionen</button>
+  </div>
+  <div class="nav-group">
+    <div class="nav-group-label">Doku</div>
+    <button data-tab="formulas">Formeln &amp; Methodik</button>
+  </div>
 </nav>
 
 <main>
+  <!-- ============================================================ ÜBERSICHT -->
+  <section id="tab-home" class="tab-panel active">
+    <div class="card home-hero">
+      <div>
+        <div class="eyebrow">Zarathustra Feature Space Lab</div>
+        <h1>Alles auf einen Blick</h1>
+        <p class="hint">
+          Zweistufiges Mini-LLM: Stufe 1 lernt den Zarathustra-Text, Stufe 2 antwortet auf
+          Fragen. Alle Analysen, Daten, Modelle und Generatoren sind über die linke
+          Navigation direkt erreichbar.
+        </p>
+      </div>
+      <div class="hero-actions">
+        <button id="btnHomeTrain" class="btn primary">Training starten</button>
+        <button id="btnHomeRetrain" class="btn danger">Neu trainieren</button>
+        <button id="btnHomeLoad" class="btn ghost">Vorhandenes laden</button>
+        <button id="btnHomeQa" class="btn">Frage stellen</button>
+        <button id="btnHomeStop" class="btn danger" disabled>Stoppen</button>
+      </div>
+    </div>
+
+    <div id="homeReadiness" class="warn-box hidden"></div>
+
+    <div class="progress-wrap">
+      <div class="progress-label">
+        <span>Pipeline-Fortschritt</span>
+        <span id="homeOverallLabel">0%</span>
+      </div>
+      <div class="progress"><div id="homeOverallProgress" class="progress-fill"></div></div>
+    </div>
+
+    <div class="stat-grid">
+      <div class="stat-card">
+        <div class="stat-label">Status</div>
+        <div class="stat-value" id="homeStatusValue">–</div>
+        <div class="hint" id="homeStageValue">–</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Modell</div>
+        <div class="stat-value" id="homeModelValue">–</div>
+        <div class="hint">Checkpoint &amp; Step</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Korpus</div>
+        <div class="stat-value" id="homeCorpusValue">–</div>
+        <div class="hint">Text &amp; Absätze</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Fragen/Antworten</div>
+        <div class="stat-value" id="homeQaValue">–</div>
+        <div class="hint">Stufe-2-Datensatz</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Frage an das Modell</h2>
+        <button id="btnHomeOpenQa" class="btn small ghost">Alle Fragen &amp; Beispiele öffnen</button>
+      </div>
+      <div class="home-qa">
+        <div>
+          <textarea id="homeQuestion" class="prompt" spellcheck="false" placeholder="z. B. Was sagt der Text über Zarathustra?"></textarea>
+          <div class="row gap" style="margin-top:8px">
+            <button id="btnHomeAsk" class="btn primary">Antwort generieren</button>
+            <span id="homeAskSpinner" class="spinner hidden"></span>
+          </div>
+          <div id="homeAnswer" class="gen-output" style="margin-top:10px"></div>
+        </div>
+        <div>
+          <div class="hint" style="margin-bottom:8px">Beispielfragen anklicken:</div>
+          <div id="homeSamples" class="home-samples"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Bereiche</h2>
+        <span class="hint">Ein Klick öffnet den jeweiligen Bereich</span>
+      </div>
+      <div class="quick-grid">
+        <button class="nav-tile" data-goto="pipeline">
+          <h3>Pipeline &amp; Steuerung</h3>
+          <p>Training starten/stoppen, Fortschritt, Hyperparameter, Config und Log.</p>
+        </button>
+        <button class="nav-tile" data-goto="qa">
+          <h3>Fragen &amp; Antworten</h3>
+          <p>Fragen zum Text stellen, Antworten generieren, 1000 Beispielfragen durchsuchen.</p>
+        </button>
+        <button class="nav-tile" data-goto="training">
+          <h3>Loss &amp; Historie</h3>
+          <p>Trainings- und Validierungs-Loss, Modellwerte und vollständige History.</p>
+        </button>
+        <button class="nav-tile" data-goto="data">
+          <h3>Daten &amp; Tokens</h3>
+          <p>Korpusstatistik, Train/Val-Split, Tokenizer und Textauszug.</p>
+        </button>
+        <button class="nav-tile" data-goto="model">
+          <h3>Modell &amp; Checkpoints</h3>
+          <p>Parameter, Speicher, FLOPs, aktive Spaces sowie Modelle speichern/laden.</p>
+        </button>
+        <button class="nav-tile" data-goto="generator">
+          <h3>Text-Generator</h3>
+          <p>Text vervollständigen und Token für Token im Feature-Space messen.</p>
+        </button>
+        <button class="nav-tile" data-goto="layerpca">
+          <h3>PCA · Alle Layer</h3>
+          <p>Alle Layer gleichzeitig als PCA-Karten mit Voronoi-Regionen und Trajektorie.</p>
+        </button>
+        <button class="nav-tile" data-goto="space">
+          <h3>Feature Space · Layer</h3>
+          <p>Einzelnen Space/Layer im Detail: Cluster, Novelty, Scatter, Token-Inspector.</p>
+        </button>
+        <button class="nav-tile" data-goto="voronoi">
+          <h3>Voronoi · Regionen</h3>
+          <p>Exakte Punkt-Voronoi, grobe Regionen, Hit/Unhit und nächste Seeds.</p>
+        </button>
+        <button class="nav-tile" data-goto="formulas">
+          <h3>Formeln &amp; Methodik</h3>
+          <p>Alle Berechnungen als Formeln mit Erklärungen und Caveats.</p>
+        </button>
+      </div>
+    </div>
+  </section>
+
   <!-- ============================================================ PIPELINE -->
-  <section id="tab-pipeline" class="tab-panel active">
+  <section id="tab-pipeline" class="tab-panel">
     <div class="grid two">
       <div class="card">
         <div class="card-head">
@@ -892,6 +1034,7 @@
     </div>
   </section>
 </main>
+</div>
 
 <div id="tooltip" class="tooltip hidden"></div>
 <footer>

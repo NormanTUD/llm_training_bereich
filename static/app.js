@@ -45,7 +45,7 @@ const S = {
   step: 0,
   playing: false,
   playTimer: null,
-  lastTab: "pipeline",
+  lastTab: "home",
   voronoiLayers: [],
   voronoiLayerData: null,
   voronoiSpace: "residual",
@@ -248,7 +248,12 @@ function initTabs() {
       $$("#tabs button").forEach((b) => b.classList.toggle("active", b === btn));
       $$(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tab}`));
       renderMath($(`tab-${tab}`));
+      if (window.scrollY > 0) window.scrollTo({ top: 0, behavior: "smooth" });
       if (tab === "qa") loadQaInfo();
+      if (tab === "home") {
+        loadQaInfo();
+        if (S.status) renderHomeStatus(S.status);
+      }
       if (tab === "space" && S.points) renderSpaceCharts();
       if (tab === "voronoi") {
         if (S.voronoiLayerData) renderVoronoi();
@@ -442,6 +447,16 @@ function initControls() {
 
   $("btnGenerate").addEventListener("click", () => runGeneration(false));
   if ($("btnAsk")) $("btnAsk").addEventListener("click", () => runAsk());
+  if ($("btnHomeTrain")) $("btnHomeTrain").addEventListener("click", () => applyDraftAndStart("train"));
+  if ($("btnHomeRetrain")) $("btnHomeRetrain").addEventListener("click", () => applyDraftAndStart("retrain"));
+  if ($("btnHomeLoad")) $("btnHomeLoad").addEventListener("click", () => startAction("load"));
+  if ($("btnHomeStop")) $("btnHomeStop").addEventListener("click", stopRun);
+  if ($("btnHomeQa")) $("btnHomeQa").addEventListener("click", () => clickTab("qa"));
+  if ($("btnHomeOpenQa")) $("btnHomeOpenQa").addEventListener("click", () => clickTab("qa"));
+  if ($("btnHomeAsk")) $("btnHomeAsk").addEventListener("click", () => runHomeAsk());
+  $$(".nav-tile[data-goto]").forEach((btn) => {
+    btn.addEventListener("click", () => clickTab(btn.dataset.goto));
+  });
   if ($("btnUniverseBuild")) $("btnUniverseBuild").addEventListener("click", () => buildUniverse(true));
   if ($("btnUniverseReload")) $("btnUniverseReload").addEventListener("click", () => loadUniverse());
   ["universeBubbles", "universePaths", "universeLabels"].forEach((id) => {
@@ -1160,6 +1175,56 @@ async function pollStatus() {
   }
 }
 
+function renderHomeStatus(st) {
+  if (!st) return;
+  const set = (id, value) => { if ($(id)) $(id).textContent = String(value ?? "–"); };
+  const ds = st.dataset || {};
+  const r = st.readiness || {};
+  const label = st.error
+    ? "Fehler"
+    : st.stopped
+      ? "Gestoppt"
+      : st.stop_requested
+        ? "Stoppt ..."
+        : st.ready
+          ? "Bereit"
+          : st.live?.ready
+            ? "Live bereit"
+            : st.model_ready
+              ? "Modell bereit"
+              : (st.stage || "idle");
+  set("homeStatusValue", label);
+  set("homeStageValue", `${st.stage || "idle"} · ${st.message || ""}`);
+  set("homeModelValue", st.model_ready ? `Step ${st.model_step ?? "?"}` : "nicht geladen");
+  set("homeCorpusValue", ds.n_paragraphs ? `${Number(ds.n_paragraphs).toLocaleString("de-DE")} Absätze` : "–");
+  if (S.qaData?.count != null) set("homeQaValue", `${Number(S.qaData.count).toLocaleString("de-DE")} Paare`);
+  if ($("homeOverallProgress")) $("homeOverallProgress").style.width = `${100 * (st.overall_progress || 0)}%`;
+  if ($("homeOverallLabel")) $("homeOverallLabel").textContent = `${Math.round(100 * (st.overall_progress || 0))}%`;
+
+  const box = $("homeReadiness");
+  if (box) {
+    if (!r || (r.ready && !r.error)) {
+      box.classList.add("hidden");
+    } else {
+      box.className = r.error ? "error-box" : "warn-box";
+      box.innerHTML = `
+        <div><strong>${escapeHtml(r.title || "Status")}</strong></div>
+        <div style="margin-top:4px">${escapeHtml(r.detail || "")}</div>
+        <div style="margin-top:6px"><strong>Was tun:</strong> ${escapeHtml(r.actionable || "")}</div>
+      `;
+      box.classList.remove("hidden");
+    }
+  }
+  const busy = !!st.running;
+  ["btnHomeTrain", "btnHomeRetrain", "btnHomeLoad"].forEach((id) => {
+    if ($(id)) $(id).disabled = busy;
+  });
+  if ($("btnHomeStop")) {
+    $("btnHomeStop").disabled = !st.running && !r.live_running;
+    $("btnHomeStop").textContent = st.stop_requested ? "Stop angefordert ..." : "Stoppen";
+  }
+}
+
 function renderStatus(st) {
   const badge = $("statusBadge");
   badge.textContent = st.error
@@ -1221,6 +1286,7 @@ function renderStatus(st) {
   renderLiveTraining(st);
   renderLiveFeature(st);
   renderReadiness(st.readiness);
+  renderHomeStatus(st);
   if (S.lastTab === "training" && !S.training) renderTrainingLive(st);
 
   const r = st.readiness || {};
@@ -4235,7 +4301,9 @@ async function loadQaInfo() {
         ? `${meta.n_train} Train / ${meta.n_val} Val · max. ${meta.example_tokens_max ?? "?"} Tokens`
         : "";
     }
+    if ($("homeQaValue")) $("homeQaValue").textContent = `${Number(count).toLocaleString("de-DE")} Paare`;
     renderQaSamples();
+    renderHomeSamples();
   } catch (err) {
     if ($("qaDatasetBadge")) $("qaDatasetBadge").textContent = "QA nicht verfügbar";
     if ($("qaSamples")) $("qaSamples").innerHTML = `<p class="hint">${escapeHtml(String(err.message || err))}</p>`;
@@ -4263,6 +4331,60 @@ function renderQaSamples() {
       runAsk();
     });
   });
+}
+
+function renderHomeSamples() {
+  const wrap = $("homeSamples");
+  if (!wrap) return;
+  const samples = (S.qaData?.samples || []).slice(0, 5);
+  if (!samples.length) {
+    wrap.innerHTML = `<p class="hint">Noch keine Beispielfragen geladen.</p>`;
+    return;
+  }
+  wrap.innerHTML = samples.map((s, i) => `
+    <button class="qa-sample" data-index="${i}" title="Beispielantwort: ${escapeHtml(s.answer || "")}">
+      <span class="qa-sample-q">${escapeHtml(s.question || "")}</span>
+      <span class="qa-sample-meta">${escapeHtml(s.kind || "Frage")}</span>
+    </button>`).join("");
+  $$(".qa-sample", wrap).forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const sample = samples[Number(btn.dataset.index)];
+      if (!sample) return;
+      if ($("homeQuestion")) $("homeQuestion").value = sample.question;
+      runHomeAsk();
+    });
+  });
+}
+
+async function runHomeAsk() {
+  const question = ($("homeQuestion")?.value || "").trim();
+  if (!question) {
+    if ($("homeAnswer")) $("homeAnswer").textContent = "Bitte eine Frage eingeben.";
+    return;
+  }
+  const btn = $("btnHomeAsk");
+  const spinner = $("homeAskSpinner");
+  if (btn) btn.disabled = true;
+  if (spinner) spinner.classList.remove("hidden");
+  if ($("homeAnswer")) $("homeAnswer").textContent = "läuft ...";
+  try {
+    const res = await api("/api/ask", {
+      method: "POST",
+      body: JSON.stringify({ question, max_tokens: 80, temperature: 0.2, seed: 42 }),
+    });
+    if ($("homeAnswer")) {
+      $("homeAnswer").innerHTML =
+        `<div class="small muted">Frage</div><div class="mono">${escapeHtml(res.question || question)}</div>` +
+        `<div class="small muted" style="margin-top:8px">Antwort</div><div class="mono">${escapeHtml(res.answer || "–")}</div>`;
+    }
+  } catch (err) {
+    if ($("homeAnswer")) $("homeAnswer").textContent = String(err.message || err);
+    if (err.readiness) renderReadiness(err.readiness);
+    toast(`Frage fehlgeschlagen: ${err.message || err}`, "error");
+  } finally {
+    if (btn) btn.disabled = false;
+    if (spinner) spinner.classList.add("hidden");
+  }
 }
 
 async function runAsk() {

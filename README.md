@@ -731,6 +731,16 @@ des Trainingskontexts verwendet, nicht als Score. Details stehen in
 
 ## GUI
 
+### Übersicht & Navigation
+
+Die GUI hat eine feste **Sidebar links** mit allen Bereichen in Gruppen
+(Start, Training, Daten & Modell, Analyse, Doku). Beim Öffnen landet man auf
+der **Übersicht**: Status-Kacheln, Pipeline-Fortschritt, Schnellaktionen
+(Training starten, neu trainieren, vorhandenes laden, stoppen), eine direkte
+Frage-Box mit Beispielfragen sowie Kacheln zu jedem Bereich. Jeder Bereich ist
+damit mit einem Klick erreichbar; auf kleinen Bildschirmen wird die Sidebar
+zur horizontalen Leiste.
+
 ### Pipeline
 
 Zeigt Stage-Fortschritt, Gesamtfortschritt, Logs, Laufzeit und Artefaktgröße.

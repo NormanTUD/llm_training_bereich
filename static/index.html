@@ -85,6 +85,45 @@
       <div class="progress"><div id="homeOverallProgress" class="progress-fill"></div></div>
     </div>
 
+    <div class="card">
+      <div class="card-head">
+        <h2>Workflow</h2>
+        <span class="hint">Geführter Ablauf: 1 Daten → 2 Pre-Training → 3 Post-Training → 4 Analyse → 5 Fragen</span>
+      </div>
+      <div class="workflow-grid">
+        <div class="flow-step" id="flowStepData">
+          <div class="flow-top"><span class="flow-num">1</span><span class="badge muted" id="flowStatusData">–</span></div>
+          <h3>Daten</h3>
+          <p class="hint">Zarathustra-Text, Tokenizer und QA-Datensatz.</p>
+          <button id="btnFlowData" class="btn small ghost">Daten ansehen</button>
+        </div>
+        <div class="flow-step" id="flowStepPretrain">
+          <div class="flow-top"><span class="flow-num">2</span><span class="badge muted" id="flowStatusPretrain">–</span></div>
+          <h3>Pre-Training</h3>
+          <p class="hint">Modell lernt den Text selbst (Stufe 1).</p>
+          <button id="btnFlowPretrain" class="btn small primary">Starten</button>
+        </div>
+        <div class="flow-step" id="flowStepPosttrain">
+          <div class="flow-top"><span class="flow-num">3</span><span class="badge muted" id="flowStatusPosttrain">–</span></div>
+          <h3>Post-Training</h3>
+          <p class="hint">Fragen &amp; Antworten mit Answer-Only-Loss (Stufe 2).</p>
+          <button id="btnFlowPosttrain" class="btn small primary">Starten</button>
+        </div>
+        <div class="flow-step" id="flowStepAnalysis">
+          <div class="flow-top"><span class="flow-num">4</span><span class="badge muted" id="flowStatusAnalysis">–</span></div>
+          <h3>Analyse</h3>
+          <p class="hint">Aktivierungen, Cluster, Metriken, Voronoi auf allen Daten.</p>
+          <button id="btnFlowAnalyze" class="btn small">Analyse starten</button>
+        </div>
+        <div class="flow-step" id="flowStepQa">
+          <div class="flow-top"><span class="flow-num">5</span><span class="badge muted" id="flowStatusQa">–</span></div>
+          <h3>Fragen</h3>
+          <p class="hint">Modell direkt zum Text befragen.</p>
+          <button id="btnFlowQa" class="btn small">Frage stellen</button>
+        </div>
+      </div>
+    </div>
+
     <div class="stat-grid">
       <div class="stat-card">
         <div class="stat-label">Status</div>
@@ -536,6 +575,25 @@
       <div class="table-wrap">
         <table id="historyTable" class="data-table"></table>
       </div>
+    </div>
+    <div class="card">
+      <div class="card-head">
+        <h2>Run-Historie &amp; Vergleich</h2>
+        <button id="btnRunsReload" class="btn small ghost">Neu laden</button>
+      </div>
+      <div class="controls compact">
+        <label>Run A <select id="runCompareA"></select></label>
+        <label>Run B <select id="runCompareB"></select></label>
+        <button id="btnCompareRuns" class="btn small">Vergleichen</button>
+      </div>
+      <div id="runCompareResult" class="kv" style="margin-top:10px"></div>
+      <div class="table-wrap" style="margin-top:10px">
+        <table id="runHistoryTable" class="data-table"></table>
+      </div>
+      <p class="hint">
+        Jeder abgeschlossene Pre-/Post-Trainingslauf und Analyse-Lauf wird automatisch
+        protokolliert (Loss, Perplexity, Dauer, Batch, QA-Accuracy/Exact-Match).
+      </p>
     </div>
   </section>
 

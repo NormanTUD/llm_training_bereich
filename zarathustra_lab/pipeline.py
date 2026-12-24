@@ -40,6 +40,7 @@ from .model import build_model, load_model, save_model
 from .qa import (
     build_qa_sequences,
     ensure_qa_dataset,
+    evaluate_qa_metrics,
     format_qa_prompt,
     qa_fingerprint,
 )
@@ -1112,6 +1113,8 @@ class Runtime:
                     summary_name="qa_training_history.json",
                     log_label="Training Stufe 2 (Post/Q&A)",
                     extra_summary={"stage": 2},
+                    train_loss_mask=qa_data.get("train_mask"),
+                    val_loss_mask=qa_data.get("val_mask"),
                     resume_state=resume_state,
                     stage_name="posttrain",
                     autosave_meta={
@@ -1129,6 +1132,32 @@ class Runtime:
                     src = self.run_dir / src_name
                     if src.exists():
                         shutil.copy2(src, self.run_dir / dst_name)
+                qa_eval: Dict[str, Any] = {}
+                try:
+                    eval_model, _ = load_best_model(cfg, self.device)
+                    eval_model.set_mlp_mode(cfg.activations.mlp_mode)
+                    qa_eval = evaluate_qa_metrics(
+                        eval_model,
+                        tokenizer,
+                        qa_data.get("val_examples", []),
+                        cfg,
+                        self.device,
+                        max_examples=100,
+                    )
+                    qa_summary["qa_eval"] = qa_eval
+                    hist_path = self.run_dir / "qa_training_history.json"
+                    hist_data = read_json(hist_path, default={})
+                    hist_data["qa_eval"] = qa_eval
+                    write_json(hist_path, hist_data)
+                    self.state.log(
+                        "QA-Eval: "
+                        f"Token-Acc {qa_eval.get('token_accuracy')} · "
+                        f"Exact {qa_eval.get('exact_match')} · "
+                        f"PPL {qa_eval.get('perplexity')}"
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    qa_eval = {"error": str(exc)}
+                    self.state.log(f"QA-Eval fehlgeschlagen: {exc}")
                 meta = dict(model_meta)
                 meta.update(
                     {
@@ -1140,9 +1169,37 @@ class Runtime:
                         "vocab_size": tokenizer.get_vocab_size(),
                         "qa_training": qa_summary,
                         "qa": qa_data["meta"],
+                        "qa_eval": qa_eval,
                     }
                 )
                 write_json(self.run_dir / "model_meta.json", meta)
+                try:
+                    last_v = qa_summary.get("last_val_loss")
+                    self._record_run(
+                        {
+                            "stage": "posttrain",
+                            "stage_label": qa_summary.get("stage_label"),
+                            "steps": qa_summary.get("steps"),
+                            "max_steps": qa_summary.get("max_steps"),
+                            "best_step": qa_summary.get("best_step"),
+                            "best_val_loss": qa_summary.get("best_val_loss"),
+                            "last_val_loss": last_v,
+                            "val_perplexity": math.exp(last_v) if last_v is not None and last_v < 50 else None,
+                            "best_train_loss": qa_summary.get("best_train_loss"),
+                            "elapsed": qa_summary.get("elapsed"),
+                            "device": str(self.device),
+                            "effective_batch_size": qa_summary.get("effective_batch_size"),
+                            "lr_schedule": qa_summary.get("lr_schedule"),
+                            "lr_reductions": qa_summary.get("lr_reductions"),
+                            "num_parameters": qa_summary.get("num_parameters"),
+                            "answer_only_loss": bool(qa_summary.get("answer_only_loss")),
+                            "qa_eval": qa_eval,
+                            "model_fp": model_fp,
+                            "qa_fp": qa_fp,
+                        }
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    self.state.log(f"Run-Historie (Post) konnte nicht geschrieben werden: {exc}")
             else:
                 resume_state = None
                 if resume:
@@ -1223,6 +1280,31 @@ class Runtime:
                             "qa": None,
                         },
                     )
+                    try:
+                        last_v = stage1_summary.get("last_val_loss")
+                        self._record_run(
+                            {
+                                "stage": "pretrain",
+                                "stage_label": stage1_summary.get("stage_label"),
+                                "steps": stage1_summary.get("steps"),
+                                "max_steps": stage1_summary.get("max_steps"),
+                                "best_step": stage1_summary.get("best_step"),
+                                "best_val_loss": stage1_summary.get("best_val_loss"),
+                                "last_val_loss": last_v,
+                                "val_perplexity": math.exp(last_v) if last_v is not None and last_v < 50 else None,
+                                "best_train_loss": stage1_summary.get("best_train_loss"),
+                                "elapsed": stage1_summary.get("elapsed"),
+                                "device": str(self.device),
+                                "effective_batch_size": stage1_summary.get("effective_batch_size"),
+                                "lr_schedule": stage1_summary.get("lr_schedule"),
+                                "lr_reductions": stage1_summary.get("lr_reductions"),
+                                "num_parameters": stage1_summary.get("num_parameters"),
+                                "answer_only_loss": False,
+                                "model_fp": model_fp,
+                            }
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        self.state.log(f"Run-Historie (Pre) konnte nicht geschrieben werden: {exc}")
                 else:
                     self.state.log(
                         "Pre-Training: vorhandener Checkpoint passt zur Config."
@@ -1372,6 +1454,17 @@ class Runtime:
         self.ensure_loaded(force=True)
         self.state.finish("Analyse auf allen Daten fertig.")
         self.state.log("Analyse auf allen Daten abgeschlossen.")
+        try:
+            self._record_run(
+                {
+                    "stage": "analysis",
+                    "elapsed": (self.state.snapshot().get("elapsed") or None),
+                    "device": str(self.device),
+                    "model_fp": model_fp,
+                }
+            )
+        except Exception:
+            pass
 
     def _analysis_worker(self) -> None:
         try:
@@ -1718,6 +1811,23 @@ class Runtime:
         if not path.exists():
             return ""
         return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def run_history(self) -> List[Dict[str, Any]]:
+        rows = read_json(self.run_dir / "run_history.json", default=[])
+        return rows if isinstance(rows, list) else []
+
+    def _record_run(self, entry: Dict[str, Any]) -> Dict[str, Any]:
+        rows = self.run_history()
+        next_id = max((int(r.get("id", 0)) for r in rows), default=0) + 1
+        item = {
+            "id": next_id,
+            "timestamp": now_iso(),
+            "saved_at_ts": time.time(),
+            **entry,
+        }
+        rows.append(item)
+        write_json(self.run_dir / "run_history.json", rows[-200:])
+        return item
 
     def autosave_info(self) -> Dict[str, Any]:
         items: List[Dict[str, Any]] = []
@@ -2195,6 +2305,8 @@ class Runtime:
                 "stopped": data.get("stopped"),
                 "stopped_early": data.get("stopped_early"),
                 "label": data.get("stage_label"),
+                "answer_only_loss": data.get("answer_only_loss"),
+                "qa_eval": data.get("qa_eval"),
             }
 
         model_fp = self.config.model_fingerprint()

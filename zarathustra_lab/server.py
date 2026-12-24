@@ -121,6 +121,9 @@ class AppHandler(BaseHTTPRequestHandler):
             if path == "/api/gpu":
                 self._send_json(self._gpu_payload())
                 return
+            if path == "/api/runs":
+                self._send_json({"runs": self.runtime.run_history()})
+                return
             if path == "/api/qa":
                 qa_path = Path(self.runtime.config.data.qa_path)
                 rows = read_qa_jsonl(qa_path)

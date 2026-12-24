@@ -33,6 +33,7 @@ def get_batch(
     context_length: int,
     device: torch.device,
     generator: Optional[torch.Generator] = None,
+    loss_mask: Optional[torch.Tensor] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     n = ids.numel()
     max_start = n - context_length - 1
@@ -41,6 +42,11 @@ def get_batch(
     starts = torch.randint(0, max_start, (batch_size,), generator=generator)
     x = torch.stack([ids[s : s + context_length] for s in starts])
     y = torch.stack([ids[s + 1 : s + 1 + context_length] for s in starts])
+    if loss_mask is not None:
+        mask_y = torch.stack(
+            [loss_mask[s + 1 : s + 1 + context_length] for s in starts]
+        )
+        y = y.masked_fill(mask_y <= 0, -100)
     return x.to(device), y.to(device)
 
 
@@ -53,11 +59,12 @@ def evaluate_loss(
     eval_batches: int,
     device: torch.device,
     generator: Optional[torch.Generator] = None,
+    loss_mask: Optional[torch.Tensor] = None,
 ) -> float:
     model.eval()
     losses: List[float] = []
     for _ in range(eval_batches):
-        x, y = get_batch(ids, batch_size, context_length, device, generator)
+        x, y = get_batch(ids, batch_size, context_length, device, generator, loss_mask)
         _, loss = model(x, targets=y)
         if loss is not None:
             losses.append(float(loss.detach().cpu()))
@@ -99,6 +106,8 @@ def train_model(
     resume_state: Optional[Dict[str, Any]] = None,
     stage_name: str = "pretrain",
     autosave_meta: Optional[Dict[str, Any]] = None,
+    train_loss_mask: Optional[Sequence[int] | np.ndarray] = None,
+    val_loss_mask: Optional[Sequence[int] | np.ndarray] = None,
 ) -> Dict[str, Any]:
     cfg = config.train
     run_dir = ensure_dir(config.data.run_dir)
@@ -132,6 +141,8 @@ def train_model(
 
     train_t = _ids_tensor(train_ids)
     val_t = _ids_tensor(val_ids)
+    train_mask_t = _ids_tensor(train_loss_mask) if train_loss_mask is not None else None
+    val_mask_t = _ids_tensor(val_loss_mask) if val_loss_mask is not None else None
     have_val = val_t.numel() > config.model.context_length + 2
     gen = torch.Generator().manual_seed(cfg.seed)
     resume = resume_state or {}
@@ -251,6 +262,7 @@ def train_model(
             "effective_batch_size": int(batch_size),
             "batch_size_auto": bool(auto_batch_used),
             "lr_schedule": "adaptive_derivative" if adaptive_lr else "cosine_by_step",
+            "answer_only_loss": bool(train_mask_t is not None),
             "lr_reductions": int(lr_reductions),
             "final_lr": float(lr_current),
             "batch_plan": batch_plan,
@@ -351,7 +363,12 @@ def train_model(
             group["lr"] = lr
 
         x, y = get_batch(
-            train_t, batch_size, config.model.context_length, device, gen
+            train_t,
+            batch_size,
+            config.model.context_length,
+            device,
+            gen,
+            train_mask_t,
         )
         optimizer.zero_grad(set_to_none=True)
         with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_amp):
@@ -448,6 +465,7 @@ def train_model(
                 cfg.eval_batches,
                 device,
                 gen,
+                val_mask_t,
             )
             last_val = val_loss
             train_avg = float(np.mean(running_loss[-eval_every :]))

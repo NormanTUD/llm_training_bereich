@@ -87,6 +87,7 @@ const S = {
   autosaveInfo: null,
   autosavePrompted: false,
   gpuSmiLoading: false,
+  runs: [],
 };
 
 const $ = (id) => document.getElementById(id);
@@ -272,6 +273,7 @@ function initTabs() {
       if (tab === "training") {
         if (S.training) renderTraining();
         else if (S.status) renderTrainingLive(S.status);
+        loadRuns();
       }
       if (tab === "model") {
         if (S.modelSummary) renderModelSummary(S.modelSummary);
@@ -465,6 +467,13 @@ function initControls() {
   $$(".nav-tile[data-goto]").forEach((btn) => {
     btn.addEventListener("click", () => clickTab(btn.dataset.goto));
   });
+  if ($("btnFlowData")) $("btnFlowData").addEventListener("click", () => clickTab("data"));
+  if ($("btnFlowPretrain")) $("btnFlowPretrain").addEventListener("click", () => applyDraftAndStart("pretrain"));
+  if ($("btnFlowPosttrain")) $("btnFlowPosttrain").addEventListener("click", () => applyDraftAndStart("posttrain"));
+  if ($("btnFlowAnalyze")) $("btnFlowAnalyze").addEventListener("click", startFullAnalysis);
+  if ($("btnFlowQa")) $("btnFlowQa").addEventListener("click", () => clickTab("qa"));
+  if ($("btnRunsReload")) $("btnRunsReload").addEventListener("click", loadRuns);
+  if ($("btnCompareRuns")) $("btnCompareRuns").addEventListener("click", renderRunComparison);
   if ($("btnUniverseBuild")) $("btnUniverseBuild").addEventListener("click", () => buildUniverse(true));
   if ($("btnUniverseReload")) $("btnUniverseReload").addEventListener("click", () => loadUniverse());
   ["universeBubbles", "universePaths", "universeLabels"].forEach((id) => {
@@ -1222,6 +1231,69 @@ async function startFullAnalysis() {
   }
 }
 
+function renderWorkflow(st) {
+  const stages = st.training_stages || {};
+  const running = !!st.running;
+  const analysisActive = !!st.analysis_active;
+  const trainingStage = st.training_stage;
+  const preReady = !!stages.pretrain_ready;
+  const postReady = !!stages.posttrain_ready;
+  const preActive = running && !analysisActive && trainingStage === "pretrain";
+  const postActive = running && !analysisActive && trainingStage === "posttrain";
+  const dataDone = Boolean(st.dataset?.n_paragraphs) || preReady || !!st.model_ready;
+  const analysisDone = !!st.ready;
+  const qaCount = Number(S.qaData?.count || 0);
+  const qaReady = !!st.model_ready && qaCount > 0;
+  const steps = [
+    {
+      key: "Data", done: dataDone, active: !dataDone,
+      status: dataDone ? "geladen" : "offen",
+      button: "btnFlowData", label: "Daten ansehen", disabled: false,
+    },
+    {
+      key: "Pretrain", done: preReady, active: preActive || (!preReady && dataDone && !running),
+      status: preActive ? "läuft" : preReady ? "fertig" : "offen",
+      button: "btnFlowPretrain", label: preReady ? "Neu starten" : "Starten",
+      disabled: running,
+    },
+    {
+      key: "Posttrain", done: postReady, active: postActive || (!postReady && preReady && !running),
+      status: postActive ? "läuft" : postReady ? "fertig" : (preReady ? "offen" : "wartet auf Pre"),
+      button: "btnFlowPosttrain", label: postReady ? "Neu starten" : "Starten",
+      disabled: running || (!preReady && !postReady),
+    },
+    {
+      key: "Analysis", done: analysisDone, active: analysisActive || (!analysisDone && (preReady || postReady) && !running),
+      status: analysisActive ? "läuft" : analysisDone ? "fertig" : "ausstehend",
+      button: "btnFlowAnalyze",
+      label: analysisActive ? "Analyse läuft ..." : (analysisDone ? "Bereits berechnet" : "Analyse starten"),
+      disabled: running || analysisDone,
+    },
+    {
+      key: "Qa", done: qaReady, active: !qaReady && !!st.model_ready,
+      status: qaReady ? "bereit" : (st.model_ready ? "QA fehlt" : "wartet auf Modell"),
+      button: "btnFlowQa", label: "Frage stellen",
+      disabled: !st.model_ready,
+    },
+  ];
+  steps.forEach((s) => {
+    const el = $(`flowStep${s.key}`);
+    if (el) {
+      el.className = `flow-step ${s.done ? "done" : (s.active ? "active" : "pending")}`;
+    }
+    const badge = $(`flowStatus${s.key}`);
+    if (badge) {
+      badge.textContent = s.status;
+      badge.className = "badge " + (s.done ? "ok" : (s.active ? "warn" : "muted"));
+    }
+    const btn = $(s.button);
+    if (btn) {
+      btn.textContent = s.label;
+      btn.disabled = !!s.disabled;
+    }
+  });
+}
+
 function renderHomeStatus(st) {
   if (!st) return;
   const set = (id, value) => { if ($(id)) $(id).textContent = String(value ?? "–"); };
@@ -1316,7 +1388,117 @@ function renderHomeStatus(st) {
     $("btnHomeStop").disabled = !st.running && !r.live_running;
     $("btnHomeStop").textContent = st.stop_requested ? "Stop angefordert ..." : "Stoppen";
   }
+  renderWorkflow(st);
   renderHomeLive(st);
+}
+
+async function loadRuns() {
+  try {
+    const res = await api("/api/runs");
+    S.runs = res.runs || [];
+    renderRuns();
+  } catch (err) {
+    S.runs = [];
+    renderRuns();
+  }
+}
+
+function runLabel(r) {
+  const stage = r.stage === "posttrain" ? "Post" : r.stage === "pretrain" ? "Pre" : "Analyse";
+  const bits = [`#${r.id}`, stage];
+  if (r.steps != null) bits.push(`Step ${r.steps}`);
+  if (r.best_val_loss != null) bits.push(`Val ${fmtNum(r.best_val_loss, 4)}`);
+  if (r.qa_eval?.exact_match != null) bits.push(`Exact ${fmtPct(r.qa_eval.exact_match)}`);
+  return bits.join(" · ");
+}
+
+function renderRuns() {
+  const table = $("runHistoryTable");
+  if (!table) return;
+  const runs = S.runs || [];
+  const rows = runs.slice().reverse().map((r) => {
+    const qa = r.qa_eval || {};
+    const ts = r.saved_at_ts ? new Date(r.saved_at_ts * 1000).toLocaleString("de-DE") : (r.timestamp || "–");
+    const stage = r.stage === "posttrain" ? "Post-Training" : r.stage === "pretrain" ? "Pre-Training" : "Analyse";
+    return `<tr>
+      <td class="num">${r.id ?? "–"}</td>
+      <td>${escapeHtml(ts)}</td>
+      <td>${escapeHtml(stage)}</td>
+      <td class="num">${r.steps ?? "–"}${r.max_steps ? " / " + r.max_steps : ""}</td>
+      <td class="num">${fmtNum(r.best_val_loss, 4)}</td>
+      <td class="num">${fmtNum(r.val_perplexity ?? qa.perplexity, 2)}</td>
+      <td class="num">${fmtNum(r.best_train_loss, 4)}</td>
+      <td class="num">${r.elapsed != null ? fmtDuration(r.elapsed) : "–"}</td>
+      <td class="num">${r.effective_batch_size ?? "–"}</td>
+      <td class="num">${r.num_parameters ? r.num_parameters.toLocaleString("de-DE") : "–"}</td>
+      <td class="num">${qa.token_accuracy != null ? fmtPct(qa.token_accuracy) : "–"}</td>
+      <td class="num">${qa.exact_match != null ? fmtPct(qa.exact_match) : "–"}</td>
+      <td>${escapeHtml(r.device || "–")}</td>
+    </tr>`;
+  }).join("");
+  table.innerHTML = `
+    <thead><tr>
+      <th>ID</th><th>Zeit</th><th>Stage</th><th>Steps</th><th>Best Val</th><th>PPL</th>
+      <th>Train Loss</th><th>Dauer</th><th>Batch</th><th>Parameter</th>
+      <th>QA Token-Acc</th><th>QA Exact</th><th>Device</th>
+    </tr></thead>
+    <tbody>${rows || `<tr><td colspan="13" class="hint">Noch keine Runs.</td></tr>`}</tbody>`;
+  const opts = runs.map((r) => `<option value="${r.id}">${escapeHtml(runLabel(r))}</option>`).join("");
+  ["runCompareA", "runCompareB"].forEach((id) => {
+    const sel = $(id);
+    if (!sel) return;
+    const prev = sel.value;
+    sel.innerHTML = opts || `<option value="">–</option>`;
+    if (prev && runs.some((r) => String(r.id) === prev)) sel.value = prev;
+  });
+  if ($("runCompareA") && $("runCompareB") && runs.length >= 2) {
+    if (!$("runCompareA").value) $("runCompareA").value = String(runs[runs.length - 2].id);
+    if (!$("runCompareB").value) $("runCompareB").value = String(runs[runs.length - 1].id);
+  }
+}
+
+function renderRunComparison() {
+  const box = $("runCompareResult");
+  if (!box) return;
+  const a = S.runs.find((r) => String(r.id) === $("runCompareA")?.value);
+  const b = S.runs.find((r) => String(r.id) === $("runCompareB")?.value);
+  if (!a || !b) {
+    box.innerHTML = `<div class="hint">Bitte zwei Runs auswählen.</div>`;
+    return;
+  }
+  const get = (r, path) => path.split(".").reduce((cur, k) => (cur == null ? undefined : cur[k]), r);
+  const metrics = [
+    ["Steps", "steps", "int"],
+    ["Best Val Loss", "best_val_loss", "num"],
+    ["Letzter Val Loss", "last_val_loss", "num"],
+    ["Val Perplexity", "val_perplexity", "num"],
+    ["Best Train Loss", "best_train_loss", "num"],
+    ["Dauer", "elapsed", "dur"],
+    ["Batch-Größe", "effective_batch_size", "int"],
+    ["Parameter", "num_parameters", "int"],
+    ["QA Token-Accuracy", "qa_eval.token_accuracy", "pct"],
+    ["QA Exact-Match", "qa_eval.exact_match", "pct"],
+    ["QA Perplexity", "qa_eval.perplexity", "num"],
+  ];
+  const fmt = (v, kind) => {
+    if (v == null) return "–";
+    if (kind === "pct") return fmtPct(v);
+    if (kind === "dur") return fmtDuration(v);
+    if (kind === "int") return Number(v).toLocaleString("de-DE");
+    return fmtNum(v, 4);
+  };
+  const rows = metrics.map(([label, path, kind]) => {
+    const va = get(a, path);
+    const vb = get(b, path);
+    let delta = "–";
+    if (va != null && vb != null) {
+      const d = Number(vb) - Number(va);
+      delta = kind === "pct" ? `${d >= 0 ? "+" : ""}${fmtPct(d)}` : `${d >= 0 ? "+" : ""}${fmtNum(d, 4)}`;
+    }
+    return `<div class="k">${escapeHtml(label)}</div>
+      <div class="v">A: ${escapeHtml(fmt(va, kind))} · B: ${escapeHtml(fmt(vb, kind))} · Δ ${escapeHtml(delta)}</div>`;
+  }).join("");
+  box.innerHTML = rows;
 }
 
 function renderHomeStageCard(st, stageKey) {
@@ -1402,8 +1584,13 @@ function renderHomeStageCard(st, stageKey) {
       ["Best Step", summary.best_step ?? "–"],
       ["Best Val Loss", fmtNum(summary.best_val_loss, 4)],
       ["Val Loss (letzt)", fmtNum(summary.last_val_loss, 4)],
+      ["Val PPL", summary.last_val_loss != null ? fmtNum(Math.exp(summary.last_val_loss), 2) : "–"],
       ["Laufzeit", summary.elapsed != null ? fmtDuration(summary.elapsed) : "–"],
     ];
+    if (!isPre && summary.qa_eval) {
+      kv.push(["QA Token-Acc", fmtPct(summary.qa_eval.token_accuracy)]);
+      kv.push(["QA Exact-Match", fmtPct(summary.qa_eval.exact_match)]);
+    }
   } else {
     kv = [["Status", isPre ? "noch nicht trainiert" : (preReady ? "noch nicht trainiert" : "wartet auf Pre-Training")]];
   }
@@ -5384,6 +5571,7 @@ document.addEventListener("DOMContentLoaded", () => {
   renderMath();
   loadConfigEditor();
   loadQaInfo();
+  loadRuns();
   loadAutosavePrompt();
   refreshGpuSmi();
   pollStatus();

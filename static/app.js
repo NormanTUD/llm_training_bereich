@@ -672,6 +672,8 @@ const HP_SCHEMA = [
       { path: "train.min_improvement_rel", label: "Val min. Verbesserung (rel)", type: "float", min: 0, step: 0.001 },
       { path: "train.min_train_improvement_abs", label: "Train min. Verbesserung (abs)", type: "float", min: 0, step: 0.001 },
       { path: "train.min_train_improvement_rel", label: "Train min. Verbesserung (rel)", type: "float", min: 0, step: 0.001 },
+      { path: "train.min_train_loss_slope", label: "Train-Slope-Schwelle", type: "float", min: 0, step: 0.00001, help: "Training läuft weiter, solange der geglättete Loss-Slope negativer ist" },
+      { path: "train.extend_steps_chunk", label: "Steps verlängern um", type: "int", min: 1 }, 
       { path: "train.checkpoint_selection", label: "Aktives Checkpoint", type: "select", options: ["last", "best"] },
       { path: "train.autosave", label: "Autosave (weiter trainieren)", type: "bool", help: "speichert Modell, Optimizer, RNG und Loss-Kurve" },
       { path: "train.autosave_interval", label: "Autosave-Intervall", type: "int", min: 1, help: "Steps zwischen Autosaves" },
@@ -959,6 +961,8 @@ function validateDraft() {
   req(num("train.min_improvement_rel") >= 0, "train.min_improvement_rel", "Min. Verbesserung rel muss >= 0 sein.");
   req(num("train.min_train_improvement_abs") >= 0, "train.min_train_improvement_abs", "Train min. Verbesserung abs muss >= 0 sein.");
   req(num("train.min_train_improvement_rel") >= 0, "train.min_train_improvement_rel", "Train min. Verbesserung rel muss >= 0 sein.");
+  req(num("train.min_train_loss_slope") >= 0, "train.min_train_loss_slope", "Train-Slope-Schwelle muss >= 0 sein.");
+  req(num("train.extend_steps_chunk") >= 1, "train.extend_steps_chunk", "Verlängerungsschritt muss >= 1 sein.");
   req(num("train.val_lr_patience") >= 1, "train.val_lr_patience", "Val-LR Patience muss >= 1 sein.");
   req(num("train.val_lr_stagnation_threshold") >= 0, "train.val_lr_stagnation_threshold", "Val-Slope-Schwelle muss >= 0 sein.");
   req(num("train.lr_stagnation_threshold") >= 0, "train.lr_stagnation_threshold", "Slope-Schwelle muss >= 0 sein.");
@@ -1755,7 +1759,10 @@ function renderHomeStageCard(st, stageKey) {
   const running = !!st.running;
   const active = running && st.training_stage === stageKey;
   const liveHist = st.live_history || [];
-  const hist = active ? liveHist : (summary.history || []);
+  const summaryHist = (summary.live_history && summary.live_history.length)
+    ? summary.live_history
+    : (summary.history || []);
+  const hist = active && liveHist.length ? liveHist : summaryHist;
   const chart = $(`${prefix}LossChart`);
   if (chart) {
     const series = [];
@@ -5327,8 +5334,8 @@ async function loadAutosavePrompt() {
     S.autosaveInfo = res.latest;
     const a = res.latest;
     if ($("autosaveExtraSteps")) {
-      const done = a.completed || String(a.status || "") === "finished" || (a.step != null && a.max_steps != null && Number(a.step) >= Number(a.max_steps));
-      $("autosaveExtraSteps").value = done ? 500 : 0;
+      const atHardCap = a.step != null && a.max_steps != null && Number(a.step) >= Number(a.max_steps);
+      $("autosaveExtraSteps").value = atHardCap ? 500 : 0;
     }
     const stageLabel = a.stage === "posttrain" ? "Post-Training (Fragen/Antworten)" : "Pre-Training (Text)";
     const compatible = a.compatible !== false;

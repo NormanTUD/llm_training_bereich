@@ -1171,6 +1171,7 @@ class Runtime:
                     resume_state=resume_state,
                     extra_steps=extra_steps,
                     reset_optimizer=reset_optimizer,
+                    allow_auto_extension=True,
                     stage_name="posttrain",
                     autosave_meta={
                         "model_fp": model_fp,
@@ -1351,6 +1352,7 @@ class Runtime:
                         resume_state=resume_state,
                         extra_steps=extra_steps,
                         reset_optimizer=reset_optimizer,
+                        allow_auto_extension=True,
                         stage_name="pretrain",
                         autosave_meta={
                             "model_fp": model_fp,
@@ -1746,7 +1748,7 @@ class Runtime:
             self.dataset_meta = read_json(self.run_dir / "dataset.json", default=self.dataset_meta)
             if not self.state.live_history:
                 hist = read_json(self.run_dir / "training_history.json", default={})
-                for entry in hist.get("history", []):
+                for entry in (hist.get("live_history") or hist.get("history", [])):
                     if "step" not in entry or "train_loss" not in entry:
                         continue
                     self.state.live_history.append(
@@ -2465,6 +2467,7 @@ class Runtime:
             data = read_json(self.run_dir / filename, default={})
             return {
                 "history": data.get("history", []),
+                "live_history": data.get("live_history", []),
                 "steps": data.get("steps"),
                 "max_steps": data.get("max_steps"),
                 "best_step": data.get("best_step"),

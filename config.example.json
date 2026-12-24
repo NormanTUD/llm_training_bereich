@@ -79,6 +79,8 @@
     "min_improvement_rel": 0.001,
     "min_train_improvement_abs": 0.01,
     "min_train_improvement_rel": 0.01,
+    "min_train_loss_slope": 5e-05,
+    "extend_steps_chunk": 500,
     "resume_extra_steps_when_done": 500,
     "num_threads": 2,
     "log_interval": 20,
@@ -191,5 +193,5 @@
     "open_browser": true,
     "auth_token": ""
   },
-  "_revision": 25
+  "_revision": 26
 }

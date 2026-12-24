@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Type, TypeVar, get_type_hints
 
 
-CONFIG_REVISION = 25
+CONFIG_REVISION = 26
 
 GUTENBERG_URLS = [
     "https://gutenberg.pglaf.org/7/2/0/7205/7205-0.txt",
@@ -108,6 +108,8 @@ class TrainConfig:
     min_improvement_rel: float = 0.001
     min_train_improvement_abs: float = 0.01
     min_train_improvement_rel: float = 0.01
+    min_train_loss_slope: float = 5e-5
+    extend_steps_chunk: int = 500
     num_threads: int = 2
     log_interval: int = 20
     checkpoint_selection: str = "best"  # best | last
@@ -408,6 +410,10 @@ class Config:
             raise ValueError("train.min_improvement_* muessen >= 0 sein.")
         if tr.min_train_improvement_abs < 0 or tr.min_train_improvement_rel < 0:
             raise ValueError("train.min_train_improvement_* muessen >= 0 sein.")
+        if tr.min_train_loss_slope < 0:
+            raise ValueError("train.min_train_loss_slope muss >= 0 sein.")
+        if tr.extend_steps_chunk < 1:
+            raise ValueError("train.extend_steps_chunk muss >= 1 sein.")
         if tr.resume_extra_steps_when_done < 1:
             raise ValueError("train.resume_extra_steps_when_done muss >= 1 sein.")
 

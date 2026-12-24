@@ -362,6 +362,7 @@ def train_model(
     pad_id: int = 0,
     extra_steps: int = 0,
     reset_optimizer: bool = False,
+    allow_auto_extension: bool = False,
 ) -> Dict[str, Any]:
     cfg = config.train
     run_dir = ensure_dir(config.data.run_dir)
@@ -496,7 +497,7 @@ def train_model(
         not resume or int(extra_steps or 0) == 0
     )
     auto_target_steps: Optional[int] = None
-    if auto_steps_used and not resume and int(extra_steps or 0) == 0:
+    if auto_steps_used:
         if use_example_batches and train_sampler is not None:
             n_examples = max(1, len(getattr(train_sampler, "examples", [])))
             eff_batch = max(1, min(batch_size, n_examples))
@@ -507,24 +508,24 @@ def train_model(
             tokens_per_step = max(1, int(batch_size) * int(config.model.context_length))
             auto_steps = max(1, int(math.ceil(float(getattr(cfg, "target_epochs_pretrain", 40.0)) * n_train_tokens / tokens_per_step)))
         auto_target_steps = auto_steps
-        if convergence_stop:
-            _log(
-                state,
-                f"{log_label}: Konvergenzmodus — Ziel-Budget {auto_steps} Steps aus Batch/Epoch-Ziel, "
-                f"harte Obergrenze {steps_total} Steps; stoppt bei fehlender signifikanter Verbesserung.",
-            )
-        elif auto_steps < steps_total:
-            _log(
-                state,
-                f"{log_label}: Auto-Steps aus Batch/Epoch-Ziel: {auto_steps} statt {steps_total} "
-                f"(Batch {batch_size}, Ziel-Epochen "
-                f"{getattr(cfg, 'target_epochs_posttrain', 100.0) if use_example_batches else getattr(cfg, 'target_epochs_pretrain', 40.0)}).",
-            )
-            steps_total = auto_steps
-    if auto_steps_used:
-        basis_steps = auto_target_steps if convergence_stop and auto_target_steps else steps_total
+        if not resume and int(extra_steps or 0) == 0:
+            if convergence_stop:
+                _log(
+                    state,
+                    f"{log_label}: Konvergenzmodus — Ziel-Budget {auto_steps} Steps aus Batch/Epoch-Ziel, "
+                    f"harte Obergrenze {steps_total} Steps; stoppt bei fehlender signifikanter Verbesserung.",
+                )
+            elif auto_steps < steps_total:
+                _log(
+                    state,
+                    f"{log_label}: Auto-Steps aus Batch/Epoch-Ziel: {auto_steps} statt {steps_total} "
+                    f"(Batch {batch_size}, Ziel-Epochen "
+                    f"{getattr(cfg, 'target_epochs_posttrain', 100.0) if use_example_batches else getattr(cfg, 'target_epochs_pretrain', 40.0)}).",
+                )
+                steps_total = auto_steps
+        basis_steps = auto_target_steps if auto_target_steps else steps_total
         eval_every = max(1, min(int(cfg.eval_interval), max(1, basis_steps // 10)))
-        warmup = min(warmup, max(1, basis_steps // 10))
+        warmup = min(warmup, max(1, min(basis_steps, steps_total) // 10))
 
     adaptive_lr = bool(getattr(cfg, "adaptive_lr", False))
     lr_current = learning_rate_base
@@ -593,6 +594,8 @@ def train_model(
     min_improvement_rel = float(getattr(cfg, "min_improvement_rel", 0.001))
     min_train_improvement_abs = float(getattr(cfg, "min_train_improvement_abs", 0.01))
     min_train_improvement_rel = float(getattr(cfg, "min_train_improvement_rel", 0.01))
+    min_train_loss_slope = float(getattr(cfg, "min_train_loss_slope", 5e-5))
+    extend_steps_chunk = max(1, int(getattr(cfg, "extend_steps_chunk", 500)))
 
     if resume:
         def _byte_cpu(value: Any) -> Optional[torch.Tensor]:
@@ -660,6 +663,9 @@ def train_model(
             "elapsed": elapsed_now(),
             "history": history,
             "running_loss": running_loss[-2000:],
+            "live_history": [
+                dict(item) for item in (getattr(state, "live_history", []) or [])
+            ] if state is not None and hasattr(state, "live_history") else [],
             "device": str(device),
             "num_parameters": model.num_parameters(),
             "tokens_seen": int(tokens_seen),
@@ -840,7 +846,7 @@ def train_model(
             f"val_lr_patience={val_lr_patience}, val_lr_threshold={val_lr_threshold}, "
             f"convergence_stop={convergence_stop} (patience={convergence_patience}, "
             f"min_abs={min_improvement_abs}, min_rel={min_improvement_rel}, "
-            f"train_min_abs={min_train_improvement_abs}, train_min_rel={min_train_improvement_rel}).",
+            f"train_min_slope={min_train_loss_slope:g}).",
         )
         if batch_plan:
             _log(
@@ -901,7 +907,8 @@ def train_model(
     tokens_since_start = 0
     rel_slope_now = 0.0
     step = start_step
-    for step in range(start_step + 1, steps_total + 1):
+    while step < steps_total:
+        step += 1
         if stop_event is not None and stop_event.is_set():
             stopped = True
             _log(state, f"{log_label}: Stop angefordert bei Schritt {step}. Breche ab.")
@@ -1098,13 +1105,13 @@ def train_model(
                     min_train_improvement_rel * max(abs(best_train_eval), 1e-6),
                 )
                 train_improvement = best_train_eval - train_avg
-                if train_improvement > required_train:
-                    train_significant = True
+                if train_avg < best_train_eval:
                     best_train_eval = train_avg
+                # Primary signal: actual smoothed train-loss slope is still clearly negative.
+                if adaptive_lr:
+                    train_significant = rel_slope_now < -min_train_loss_slope
                 else:
-                    train_significant = False
-                    if train_avg < best_train_eval:
-                        best_train_eval = train_avg
+                    train_significant = train_improvement > required_train
             entry = {
                 "step": step,
                 "train_loss": train_avg,
@@ -1212,6 +1219,22 @@ def train_model(
             save_autosave(step, last_val)
         elif step % autosave_every == 0 or step == 1:
             save_autosave(step, last_val)
+
+        if (
+            convergence_stop
+            and not stopped
+            and not stopped_early
+            and not converged
+            and step >= steps_total
+            and allow_auto_extension
+        ):
+            chunk = max(1, int(extend_steps_chunk))
+            steps_total += chunk
+            _log(
+                state,
+                f"{log_label}: Loss verbessert sich noch — verlängere Training um "
+                f"{chunk} Steps (neue Obergrenze {steps_total}).",
+            )
 
     save_model(
         last_path,

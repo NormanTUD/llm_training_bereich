@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Type, TypeVar, get_type_hints
 
 
-CONFIG_REVISION = 19
+CONFIG_REVISION = 20
 
 GUTENBERG_URLS = [
     "https://gutenberg.pglaf.org/7/2/0/7205/7205-0.txt",
@@ -72,6 +72,8 @@ class TrainConfig:
     auto_steps_from_batch: bool = True
     target_epochs_pretrain: float = 120.0
     target_epochs_posttrain: float = 150.0
+    min_steps_pretrain: int = 300
+    min_steps_posttrain: int = 200
     max_steps: int = 3500
     qa_enabled: bool = True
     qa_max_steps: int = 1500
@@ -355,6 +357,10 @@ class Config:
             raise ValueError("train.target_epochs_pretrain muss > 0 sein.")
         if tr.target_epochs_posttrain <= 0:
             raise ValueError("train.target_epochs_posttrain muss > 0 sein.")
+        if tr.min_steps_pretrain < 1:
+            raise ValueError("train.min_steps_pretrain muss >= 1 sein.")
+        if tr.min_steps_posttrain < 1:
+            raise ValueError("train.min_steps_posttrain muss >= 1 sein.")
         if tr.qa_max_steps < 1:
             raise ValueError("train.qa_max_steps muss >= 1 sein.")
         if not (0.0 < tr.lr_min_factor <= 1.0):

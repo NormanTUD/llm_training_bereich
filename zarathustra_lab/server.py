@@ -494,6 +494,7 @@ class AppHandler(BaseHTTPRequestHandler):
                         mode=stage,
                         resume=True,
                         extra_steps=extra_steps,
+                        reset_optimizer=bool(body.get("reset_optimizer", False)),
                     )
                 else:
                     mode = self.runtime.load_ready_or_idle()

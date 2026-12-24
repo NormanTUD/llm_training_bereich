@@ -360,6 +360,7 @@ def train_model(
     val_examples: Optional[Sequence[Any]] = None,
     pad_id: int = 0,
     extra_steps: int = 0,
+    reset_optimizer: bool = False,
 ) -> Dict[str, Any]:
     cfg = config.train
     run_dir = ensure_dir(config.data.run_dir)
@@ -415,7 +416,10 @@ def train_model(
         betas=(0.9, 0.95),
         weight_decay=cfg.weight_decay,
     )
-    if resume and resume.get("optimizer"):
+    if resume and reset_optimizer:
+        # Keep model weights/step/history, but start a fresh optimizer + LR state.
+        pass
+    elif resume and resume.get("optimizer"):
         optimizer.load_state_dict(resume["optimizer"])
         for group in optimizer.param_groups:
             group["lr"] = float(resume.get("lr_current", learning_rate_base))
@@ -462,6 +466,27 @@ def train_model(
             batch_size = n_examples
             if hasattr(train_sampler, "set_batch_size"):
                 train_sampler.set_batch_size(batch_size)
+
+    if batch_size and auto_batch_used and not use_example_batches:
+        # Avoid gigantic full-dataset batches that leave too few optimizer updates.
+        try:
+            min_steps_cap = max(1, int(getattr(cfg, "min_steps_pretrain", 300)))
+            target_ep = max(0.1, float(getattr(cfg, "target_epochs_pretrain", 120.0)))
+            n_tok = max(1, int(train_t.numel()))
+            ctx_len = max(1, int(config.model.context_length))
+            max_batch_for_steps = max(1, int((target_ep * n_tok) / (min_steps_cap * ctx_len)))
+            if batch_size > max_batch_for_steps:
+                _log(
+                    state,
+                    f"{log_label}: Batch auf {max_batch_for_steps} begrenzt "
+                    f"(VRAM-Auto war {batch_size}), um mindestens {min_steps_cap} "
+                    f"Optimizer-Steps bei {target_ep:g} Epochen zu ermöglichen.",
+                )
+                batch_size = max_batch_for_steps
+                if train_sampler is not None and hasattr(train_sampler, "set_batch_size"):
+                    train_sampler.set_batch_size(batch_size)
+        except Exception:
+            pass
 
     auto_steps_used = bool(getattr(cfg, "auto_steps_from_batch", False))
     convergence_stop = bool(getattr(cfg, "convergence_stop", False)) and (
@@ -515,7 +540,7 @@ def train_model(
     val_stagnation = 0
     val_lr_patience = max(1, int(getattr(cfg, "val_lr_patience", 3)))
     val_lr_threshold = float(getattr(cfg, "val_lr_stagnation_threshold", 2e-3))
-    if resume:
+    if resume and not reset_optimizer:
         lr_current = float(resume.get("lr_current", learning_rate_base))
         loss_ema = resume.get("loss_ema", None)
         loss_slope_ema = float(resume.get("loss_slope_ema", 0.0))
@@ -548,7 +573,7 @@ def train_model(
     best_val = float(resume.get("best_val", float("inf")))
     best_step = int(resume.get("best_step", 0))
     best_train = float(resume.get("best_train", float("nan")))
-    stale = int(resume.get("stale", 0))
+    stale = int(resume.get("stale", 0)) if not reset_optimizer else 0
     start_time = time.time()
     elapsed_base = float(resume.get("elapsed", 0.0))
     running_loss: List[float] = list(resume.get("running_loss", []))

@@ -882,6 +882,7 @@ class Runtime:
         resume: bool = False,
         extra_steps: int = 0,
         warm_start: bool = False,
+        reset_optimizer: bool = False,
     ) -> bool:
         with self.lock:
             if self.is_running():
@@ -916,13 +917,14 @@ class Runtime:
                 "resumed": bool(resume),
                 "extra_steps": int(extra_steps or 0),
                 "warm_start": bool(warm_start),
+                "reset_optimizer": bool(reset_optimizer),
             }
             self.state.live_history.clear()
             self.state.stage_status = {s: "pending" for s in STAGES}
             self.state.stage_progresses = {s: 0.0 for s in STAGES}
             self.pipeline_thread = threading.Thread(
                 target=self._pipeline_worker,
-                args=(retrain, refresh_data, mode, resume, extra_steps, warm_start),
+                args=(retrain, refresh_data, mode, resume, extra_steps, warm_start, reset_optimizer),
                 daemon=True,
                 name="zarathustra-pipeline",
             )
@@ -1012,6 +1014,7 @@ class Runtime:
         resume: bool = False,
         extra_steps: int = 0,
         warm_start: bool = False,
+        reset_optimizer: bool = False,
     ) -> None:
         try:
             cfg = self.config
@@ -1147,6 +1150,7 @@ class Runtime:
                     pad_id=int(special_ids(tokenizer).get("<pad>", 0)),
                     resume_state=resume_state,
                     extra_steps=extra_steps,
+                    reset_optimizer=reset_optimizer,
                     stage_name="posttrain",
                     autosave_meta={
                         "model_fp": model_fp,
@@ -1326,6 +1330,7 @@ class Runtime:
                         extra_summary={"stage": 1},
                         resume_state=resume_state,
                         extra_steps=extra_steps,
+                        reset_optimizer=reset_optimizer,
                         stage_name="pretrain",
                         autosave_meta={
                             "model_fp": model_fp,

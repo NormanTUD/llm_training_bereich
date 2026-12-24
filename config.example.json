@@ -84,7 +84,9 @@
     "gpu_memory_fraction": 0.8,
     "auto_steps_from_batch": true,
     "target_epochs_pretrain": 120.0,
-    "target_epochs_posttrain": 150.0
+    "target_epochs_posttrain": 150.0,
+    "min_steps_pretrain": 300,
+    "min_steps_posttrain": 200
   },
   "activations": {
     "spaces": [
@@ -182,5 +184,5 @@
     "open_browser": true,
     "auth_token": ""
   },
-  "_revision": 19
+  "_revision": 20
 }

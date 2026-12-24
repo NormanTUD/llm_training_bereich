@@ -634,6 +634,8 @@ const HP_SCHEMA = [
       { path: "train.auto_steps_from_batch", label: "Schritte aus Batch/Eppchen", type: "bool", help: "begrenzt max_steps automatisch auf Ziel-Epochen" },
       { path: "train.target_epochs_pretrain", label: "Ziel-Epochen Pre", type: "float", min: 1, step: 1 },
       { path: "train.target_epochs_posttrain", label: "Ziel-Epochen Post", type: "float", min: 1, step: 1 },
+      { path: "train.min_steps_pretrain", label: "Min. Pre-Steps", type: "int", min: 1, help: "Batch wird begrenzt, damit genug Optimizer-Updates möglich sind" },
+      { path: "train.min_steps_posttrain", label: "Min. Post-Steps", type: "int", min: 1 },
       { path: "train.batch_size_max", label: "Max. Batch (auto)", type: "int", min: 1, help: "Obergrenze für die Auto-Batch-Größe" },
       { path: "train.max_steps", label: "Max. Steps", type: "int", min: 1 },
       { path: "train.eval_interval", label: "Eval-Intervall", type: "int", min: 1, help: "Checkpoint-Intervall" },
@@ -929,6 +931,8 @@ function validateDraft() {
   req(num("train.gpu_memory_fraction") >= 0.1 && num("train.gpu_memory_fraction") <= 0.95, "train.gpu_memory_fraction", "GPU-VRAM-Anteil muss in [0.1, 0.95] liegen.");
   req(num("train.target_epochs_pretrain") > 0, "train.target_epochs_pretrain", "Ziel-Epochen Pre muss > 0 sein.");
   req(num("train.target_epochs_posttrain") > 0, "train.target_epochs_posttrain", "Ziel-Epochen Post muss > 0 sein.");
+  req(num("train.min_steps_pretrain") >= 1, "train.min_steps_pretrain", "Min. Pre-Steps muss >= 1 sein.");
+  req(num("train.min_steps_posttrain") >= 1, "train.min_steps_posttrain", "Min. Post-Steps muss >= 1 sein.");
   req(num("train.max_steps") >= 1, "train.max_steps", "Max. Steps muss >= 1 sein.");
   req(num("train.eval_interval") >= 1, "train.eval_interval", "Eval-Intervall muss >= 1 sein.");
   req(num("train.eval_batches") >= 1, "train.eval_batches", "Eval-Batches muss >= 1 sein.");
@@ -5242,9 +5246,15 @@ async function handleAutosave(action) {
   try {
     if (action === "resume") {
       const extraSteps = Math.max(0, Number($("autosaveExtraSteps")?.value) || 0);
+      const resetOptimizer = !!($("autosaveResetOptimizer")?.checked);
       const res = await api("/api/start", {
         method: "POST",
-        body: JSON.stringify({ action: "resume", stage: a.stage, extra_steps: extraSteps }),
+        body: JSON.stringify({
+          action: "resume",
+          stage: a.stage,
+          extra_steps: extraSteps,
+          reset_optimizer: resetOptimizer,
+        }),
       });
       hideAutosaveModal();
       resetReadyViews();

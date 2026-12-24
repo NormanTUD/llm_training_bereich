@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Type, TypeVar, get_type_hints
 
 
-CONFIG_REVISION = 6
+CONFIG_REVISION = 7
 
 GUTENBERG_URLS = [
     "https://gutenberg.pglaf.org/7/2/0/7205/7205-0.txt",
@@ -49,8 +49,8 @@ class TokenizerConfig:
 
 @dataclass
 class ModelConfig:
-    context_length: int = 128
-    n_layers: int = 3
+    context_length: int = 160
+    n_layers: int = 4
     n_heads: int = 4
     d_model: int = 128
     d_ff: int = 512
@@ -62,20 +62,20 @@ class ModelConfig:
 @dataclass
 class TrainConfig:
     device: str = "auto"  # auto | cpu | cuda | mps
-    batch_size: int = 32
-    max_steps: int = 3000
+    batch_size: int = 24
+    max_steps: int = 3500
     qa_enabled: bool = True
     qa_max_steps: int = 1500
-    qa_learning_rate: float = 2e-4
+    qa_learning_rate: float = 5e-4
     qa_val_fraction: float = 0.1
     eval_interval: int = 100
     eval_batches: int = 10
-    learning_rate: float = 3e-4
-    weight_decay: float = 0.01
+    learning_rate: float = 2.5e-3
+    weight_decay: float = 1e-3
     warmup_steps: int = 100
     grad_clip: float = 1.0
     patience: int = 0
-    num_threads: int = 4
+    num_threads: int = 2
     log_interval: int = 20
     checkpoint_selection: str = "last"  # best | last
     quick: bool = False
@@ -436,6 +436,7 @@ class Config:
         self.train.batch_size = min(self.train.batch_size, 16)
         self.train.max_steps = min(self.train.max_steps, 80)
         self.train.qa_max_steps = min(self.train.qa_max_steps, 60)
+        self.train.warmup_steps = min(self.train.warmup_steps, max(1, self.train.max_steps // 10))
         self.train.eval_interval = min(self.train.eval_interval, 40)
         self.train.eval_batches = min(self.train.eval_batches, 5)
         self.train.patience = min(self.train.patience, 2)

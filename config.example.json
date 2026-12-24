@@ -29,8 +29,8 @@
     "min_frequency": 2
   },
   "model": {
-    "context_length": 128,
-    "n_layers": 3,
+    "context_length": 160,
+    "n_layers": 4,
     "n_heads": 4,
     "d_model": 128,
     "d_ff": 512,
@@ -40,20 +40,20 @@
   },
   "train": {
     "device": "auto",
-    "batch_size": 32,
-    "max_steps": 3000,
+    "batch_size": 24,
+    "max_steps": 3500,
     "qa_enabled": true,
     "qa_max_steps": 1500,
-    "qa_learning_rate": 0.0002,
+    "qa_learning_rate": 0.0005,
     "qa_val_fraction": 0.1,
     "eval_interval": 100,
     "eval_batches": 10,
-    "learning_rate": 0.0003,
-    "weight_decay": 0.01,
+    "learning_rate": 0.0025,
+    "weight_decay": 0.001,
     "warmup_steps": 100,
     "grad_clip": 1.0,
     "patience": 0,
-    "num_threads": 4,
+    "num_threads": 2,
     "log_interval": 20,
     "checkpoint_selection": "last",
     "quick": false,
@@ -154,5 +154,5 @@
     "port": 8765,
     "open_browser": true
   },
-  "_revision": 6
+  "_revision": 7
 }

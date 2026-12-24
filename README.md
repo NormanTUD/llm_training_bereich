@@ -329,11 +329,14 @@ absichtlich konservativ, kann aber thematisch anders sein als der Anfang.
 
 Default (CPU-tauglich, aber auf Memorieren des Beispielsatzes ausgelegt):
 
-- 3 Transformer-Blöcke
+- 4 Transformer-Blöcke
 - `d_model = 128`, 4 Heads, `d_ff = 512`
-- Kontext 128 Tokens
+- Kontext 160 Tokens
 - BPE-Vokabular 2048
-- Batch 32, 3000 Schritte, AdamW, Cosine-Schedule
+- Batch 24, 3500 Schritte, AdamW, Cosine-Schedule
+- Lernrate `2.5e-3`, Warmup 100, Weight Decay `1e-3` (deutlich schnelleres
+  Lernen als die alten `3e-4`-Defaults)
+- `num_threads = 2` (auf 2-Kern-CPUs oft schneller als 4 Threads)
 - Dropout 0.0, `patience = 0` (kein vorzeitiges Early Stopping)
 - Aktives Checkpoint: `last` (das fertig trainierte Modell; `best` ist weiter
   über die Modellbibliothek ladbar)

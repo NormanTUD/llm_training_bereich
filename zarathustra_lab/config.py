@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Type, TypeVar, get_type_hints
 
 
-CONFIG_REVISION = 18
+CONFIG_REVISION = 19
 
 GUTENBERG_URLS = [
     "https://gutenberg.pglaf.org/7/2/0/7205/7205-0.txt",
@@ -27,6 +27,7 @@ class DataConfig:
     text_path: str = "data/zarathustra.txt"
     raw_path: str = "data/zarathustra_raw.txt"
     qa_path: str = "data/qa.jsonl"
+    qa_count: int = 10000
     urls: List[str] = field(default_factory=lambda: list(GUTENBERG_URLS))
     download: bool = True
     val_fraction: float = 0.08
@@ -49,11 +50,11 @@ class TokenizerConfig:
 
 @dataclass
 class ModelConfig:
-    context_length: int = 160
-    n_layers: int = 4
-    n_heads: int = 4
-    d_model: int = 128
-    d_ff: int = 512
+    context_length: int = 256
+    n_layers: int = 6
+    n_heads: int = 6
+    d_model: int = 192
+    d_ff: int = 768
     dropout: float = 0.20
     label_smoothing: float = 0.05
     tie_weights: bool = True
@@ -313,6 +314,8 @@ class Config:
             raise ValueError("data.max_chars muss >= 0 sein.")
         if d.min_paragraph_chars < 1:
             raise ValueError("data.min_paragraph_chars muss >= 1 sein.")
+        if d.qa_count < 1:
+            raise ValueError("data.qa_count muss >= 1 sein.")
         if d.spotlight_repeats < 0:
             raise ValueError("data.spotlight_repeats muss >= 0 sein.")
         if d.min_context_chars < 1:

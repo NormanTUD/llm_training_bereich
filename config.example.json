@@ -22,18 +22,19 @@
     "min_context_chars": 8,
     "min_context_tokens": 2,
     "seed": 42,
-    "qa_path": "data/qa.jsonl"
+    "qa_path": "data/qa.jsonl",
+    "qa_count": 10000
   },
   "tokenizer": {
     "vocab_size": 2048,
     "min_frequency": 2
   },
   "model": {
-    "context_length": 160,
-    "n_layers": 4,
-    "n_heads": 4,
-    "d_model": 128,
-    "d_ff": 512,
+    "context_length": 256,
+    "n_layers": 6,
+    "n_heads": 6,
+    "d_model": 192,
+    "d_ff": 768,
     "dropout": 0.2,
     "tie_weights": true,
     "init_std": 0.02,
@@ -181,5 +182,5 @@
     "open_browser": true,
     "auth_token": ""
   },
-  "_revision": 18
+  "_revision": 19
 }

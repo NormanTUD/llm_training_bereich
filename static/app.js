@@ -592,6 +592,7 @@ const HP_SCHEMA = [
       { path: "data.val_fraction", label: "Val-Anteil", type: "float", min: 0, max: 0.95, step: 0.01, help: "0.08 = 8% Holdout" },
       { path: "data.split_mode", label: "Split-Modus", type: "select", options: ["contiguous", "random", "none"] },
       { path: "data.max_chars", label: "Max. Zeichen (0=alle)", type: "int", min: 0, step: 1000 },
+      { path: "data.qa_count", label: "QA-Anzahl", type: "int", min: 10 },
       { path: "data.min_paragraph_chars", label: "Min. Paragraph-Zeichen", type: "int", min: 1 },
       { path: "data.spotlight_text", label: "Spotlight-Satz", type: "text", help: "wird beim Training wiederholt" },
       { path: "data.spotlight_repeats", label: "Spotlight-Wiederholungen", type: "int", min: 0 },

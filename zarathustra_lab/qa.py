@@ -194,7 +194,7 @@ def add_question_noise(question: str, rng: random.Random) -> str:
 
 def generate_qa_pairs(
     paragraphs: Sequence[str],
-    count: int = 1000,
+    count: int = 10000,
     seed: int = 42,
 ) -> List[Dict[str, Any]]:
     rng = random.Random(int(seed))
@@ -294,9 +294,13 @@ def generate_qa_pairs(
 
     max_attempts = max(count * 80, 20000)
     attempts = 0
+    para_pool: List[Tuple[int, str, List[str]]] = []
     while len(pairs) < count and attempts < max_attempts:
         attempts += 1
-        para_idx, para, sentences = rng.choice(prepared)
+        if not para_pool:
+            para_pool = list(prepared)
+            rng.shuffle(para_pool)
+        para_idx, para, sentences = para_pool.pop()
         good = [(i, s) for i, s in enumerate(sentences) if _good_sentence(s)]
         if not good:
             continue
@@ -408,7 +412,7 @@ def read_qa_jsonl(path: str | Path) -> List[Dict[str, Any]]:
 def generate_qa_dataset(
     text_path: str | Path,
     out_path: str | Path,
-    count: int = 1000,
+    count: int = 10000,
     seed: int = 42,
     log=print,
 ) -> Dict[str, Any]:
@@ -470,8 +474,9 @@ def qa_fingerprint(config: Any) -> str:
 
 def ensure_qa_dataset(config: Any, paragraphs: Optional[Sequence[str]] = None, log=print) -> Path:
     path = Path(config.data.qa_path)
+    expected = max(1, int(getattr(config.data, "qa_count", 10000)))
     existing = read_qa_jsonl(path)
-    if len(existing) >= 100 and qa_file_sha256(path):
+    if len(existing) >= expected and qa_file_sha256(path):
         return path
     if paragraphs is None:
         text_path = Path(config.data.text_path)
@@ -481,11 +486,11 @@ def ensure_qa_dataset(config: Any, paragraphs: Optional[Sequence[str]] = None, l
             )
         text = text_path.read_text(encoding="utf-8")
         paragraphs = split_paragraphs(text)
-    log(f"QA: {path} fehlt oder ist unvollständig; erzeuge 1000 Fragen aus dem Text ...")
+    log(f"QA: {path} fehlt oder ist unvollständig; erzeuge {expected} Fragen aus dem Text ...")
     generate_qa_dataset(
         config.data.text_path,
         path,
-        count=1000,
+        count=expected,
         seed=int(config.data.seed),
         log=log,
     )

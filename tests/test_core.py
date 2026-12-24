@@ -40,8 +40,8 @@ class ZarathustraCoreTests(unittest.TestCase):
 
     def test_qa_dataset_and_answer_mask(self) -> None:
         rows = read_qa_jsonl(self.qa_path)
-        self.assertEqual(len(rows), 1000)
-        self.assertEqual(len({r["question"].casefold() for r in rows}), 1000)
+        self.assertGreaterEqual(len(rows), 10000)
+        self.assertEqual(len({r["question"].casefold() for r in rows}), len(rows))
         styles = {r.get("question_style", "clean") for r in rows}
         self.assertIn("clean", styles)
         self.assertIn("noisy", styles)

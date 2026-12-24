@@ -726,13 +726,16 @@ class AppHandler(BaseHTTPRequestHandler):
             cached["updated_at"] = now
             cached["cached"] = True
             return cached
+        fallback_gpu = read_gpu_memory()
         info: Dict[str, Any] = {
             "available": False,
             "source": "nvidia-smi",
             "gpus": [],
             "error": None,
             "updated_at": time.time(),
-            "fallback": read_gpu_memory(),
+            "fallback": fallback_gpu,
+            "torch_cuda": bool(fallback_gpu.get("torch_cuda")),
+            "torch_version": fallback_gpu.get("torch_version", ""),
         }
         exe = shutil.which("nvidia-smi")
         if not exe:
@@ -867,6 +870,13 @@ def run_server(runtime: Runtime, host: str, port: int, open_browser: bool = True
         if not allowed:
             print(f"[zarathustra] Browser wird nicht automatisch geöffnet ({reason}).", flush=True)
             open_browser = False
+    if runtime.device.type == "cpu" and shutil.which("nvidia-smi"):
+        print(
+            "[zarathustra] WARNUNG: nvidia-smi/GPU gefunden, aber PyTorch nutzt CUDA nicht "
+            f"(torch={getattr(runtime, 'torch_version', '?')}). Training läuft auf CPU. "
+            "Installiere eine CUDA-PyTorch-Version (z. B. passend zu deiner CUDA-Version).",
+            flush=True,
+        )
     port = _find_free_port(host, port)
     handler = type("BoundAppHandler", (AppHandler,), {"runtime": runtime})
     httpd = ThreadingHTTPServer((host, port), handler)

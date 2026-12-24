@@ -5074,7 +5074,12 @@ async function refreshGpuSmi() {
     }
     if (hint) {
       const ts = res.updated_at ? new Date(res.updated_at * 1000).toLocaleTimeString("de-DE") : "–";
-      hint.textContent = `${res.source || "nvidia-smi"} · aktualisiert ${ts}${res.error ? " · " + res.error : ""}`;
+      if (res.torch_cuda === false) {
+        hint.textContent = `ACHTUNG: nvidia-smi findet GPU, aber PyTorch nutzt CUDA nicht (torch=${res.torch_version || "?"}) – Training läuft auf CPU! · ${ts}`;
+        if (badge) { badge.textContent = "CPU-Build"; badge.className = "badge err"; }
+      } else {
+        hint.textContent = `${res.source || "nvidia-smi"} · PyTorch CUDA ✓ · aktualisiert ${ts}${res.error ? " · " + res.error : ""}`;
+      }
     }
     if (table) {
       if (!res.available || !res.gpus?.length) {

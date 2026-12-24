@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Type, TypeVar, get_type_hints
 
 
-CONFIG_REVISION = 14
+CONFIG_REVISION = 15
 
 GUTENBERG_URLS = [
     "https://gutenberg.pglaf.org/7/2/0/7205/7205-0.txt",
@@ -64,7 +64,7 @@ class TrainConfig:
     device: str = "auto"  # auto | cpu | cuda | mps
     batch_size: int = 24
     auto_batch_size: bool = True
-    batch_size_max: int = 512
+    batch_size_max: int = 2048
     batch_ram_fraction: float = 0.7
     gpu_memory_fraction: float = 0.8
     max_steps: int = 3500

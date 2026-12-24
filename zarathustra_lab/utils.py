@@ -96,6 +96,8 @@ def configure_device_backend(device) -> None:
 def read_gpu_memory() -> Dict[str, Any]:
     info: Dict[str, Any] = {
         "available": False,
+        "torch_cuda": False,
+        "torch_version": "",
         "name": None,
         "device_index": None,
         "device_count": 0,
@@ -109,6 +111,8 @@ def read_gpu_memory() -> Dict[str, Any]:
     try:
         import torch
 
+        info["torch_cuda"] = bool(torch.cuda.is_available())
+        info["torch_version"] = str(getattr(torch, "__version__", ""))
         if not torch.cuda.is_available() or torch.cuda.device_count() < 1:
             return info
         idx = int(torch.cuda.current_device())

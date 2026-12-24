@@ -182,6 +182,16 @@ class FlatWindowSampler:
             take = min(self.batch_size - len(starts), len(self.order) - self.pos)
             starts.extend(self.order[self.pos : self.pos + take])
             self.pos += take
+        if self.ids.device.type == "cuda":
+            idx = torch.as_tensor(starts, dtype=torch.long, device=self.ids.device)
+            offsets = torch.arange(self.context_length, device=self.ids.device)
+            base = idx[:, None] + offsets[None, :]
+            x = self.ids[base]
+            y = self.ids[base + 1]
+            if self.loss_mask is not None:
+                mask_y = self.loss_mask[base + 1]
+                y = y.masked_fill(mask_y <= 0, -100)
+            return x, y, None
         x = torch.stack([self.ids[s : s + self.context_length] for s in starts])
         y = torch.stack(
             [self.ids[s + 1 : s + 1 + self.context_length] for s in starts]
@@ -217,6 +227,13 @@ class ExampleBatchSampler:
         self.examples = _prepare_examples(examples, context_length)
         if not self.examples:
             raise ValueError("Keine QA-Beispiele passen in den Kontext.")
+        self.device_examples = [
+            (
+                torch.as_tensor(ids, dtype=torch.long, device=device),
+                torch.as_tensor(mask, dtype=torch.bool, device=device),
+            )
+            for ids, mask in self.examples
+        ]
         self.batch_size = int(batch_size)
         self.pad_id = int(pad_id)
         self.device = device
@@ -251,8 +268,21 @@ class ExampleBatchSampler:
             take = min(self.batch_size - len(selected), len(self.order) - self.pos)
             selected.extend(self.order[self.pos : self.pos + take])
             self.pos += take
-        batch = [self.examples[i] for i in selected]
-        return _collate_prepared_examples(batch, self.pad_id, self.device)
+        batch = [self.device_examples[i] for i in selected]
+        max_len = max(int(ids.numel()) for ids, _ in batch)
+        x = torch.full((len(batch), max_len - 1), self.pad_id, dtype=torch.long, device=self.device)
+        y = torch.full((len(batch), max_len - 1), -100, dtype=torch.long, device=self.device)
+        attn = torch.zeros((len(batch), max_len - 1), dtype=torch.bool, device=self.device)
+        for row, (ids, mask_t) in enumerate(batch):
+            length = int(ids.numel())
+            x[row, : length - 1] = ids[:-1]
+            targets = ids[1:]
+            target_mask = mask_t[1:]
+            y[row, : length - 1] = torch.where(
+                target_mask, targets, torch.full_like(targets, -100)
+            )
+            attn[row, : length - 1] = True
+        return x, y, attn
 
     def state_dict(self) -> Dict[str, Any]:
         return {"order": list(self.order), "pos": int(self.pos), "epoch": int(self.epoch)}
@@ -364,10 +394,14 @@ def train_model(
     autosave_path = run_dir / f"autosave_{stage_name}.pt"
     autosave_sidecar = run_dir / f"autosave_{stage_name}.json"
 
-    train_t = _ids_tensor(train_ids)
-    val_t = _ids_tensor(val_ids)
-    train_mask_t = _ids_tensor(train_loss_mask) if train_loss_mask is not None else None
-    val_mask_t = _ids_tensor(val_loss_mask) if val_loss_mask is not None else None
+    train_t = _ids_tensor(train_ids).to(device)
+    val_t = _ids_tensor(val_ids).to(device)
+    train_mask_t = (
+        _ids_tensor(train_loss_mask).to(device) if train_loss_mask is not None else None
+    )
+    val_mask_t = (
+        _ids_tensor(val_loss_mask).to(device) if val_loss_mask is not None else None
+    )
     gen = torch.Generator().manual_seed(cfg.seed)
     resume = resume_state or {}
     start_step = int(resume.get("step", 0)) if resume else 0

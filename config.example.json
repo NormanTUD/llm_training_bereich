@@ -42,7 +42,7 @@
     "device": "auto",
     "batch_size": 24,
     "auto_batch_size": true,
-    "batch_size_max": 512,
+    "batch_size_max": 2048,
     "batch_ram_fraction": 0.7,
     "max_steps": 3500,
     "qa_enabled": true,
@@ -173,5 +173,5 @@
     "open_browser": true,
     "auth_token": ""
   },
-  "_revision": 14
+  "_revision": 15
 }

@@ -88,6 +88,7 @@ const S = {
   autosavePrompted: false,
   gpuSmiLoading: false,
   runs: [],
+  nextStepAction: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -514,6 +515,12 @@ function initControls() {
   if ($("btnApplyPreset")) $("btnApplyPreset").addEventListener("click", applyConfigPreset);
   if ($("btnExportConfig")) $("btnExportConfig").addEventListener("click", exportConfig);
   if ($("importConfigFile")) $("importConfigFile").addEventListener("change", importConfig);
+  if ($("btnNextStep")) $("btnNextStep").addEventListener("click", () => {
+    if (typeof S.nextStepAction === "function") S.nextStepAction();
+  });
+  if ($("btnWarmStart")) $("btnWarmStart").addEventListener("click", () => applyDraftAndStart("warmstart"));
+  if ($("btnRunExport")) $("btnRunExport").addEventListener("click", exportRunZip);
+  if ($("importRunFile")) $("importRunFile").addEventListener("change", importRunZip);
   if ($("btnUniverseBuild")) $("btnUniverseBuild").addEventListener("click", () => buildUniverse(true));
   if ($("btnUniverseReload")) $("btnUniverseReload").addEventListener("click", () => loadUniverse());
   ["universeBubbles", "universePaths", "universeLabels"].forEach((id) => {
@@ -639,6 +646,10 @@ const HP_SCHEMA = [
       { path: "train.checkpoint_selection", label: "Aktives Checkpoint", type: "select", options: ["last", "best"] },
       { path: "train.autosave", label: "Autosave (weiter trainieren)", type: "bool", help: "speichert Modell, Optimizer, RNG und Loss-Kurve" },
       { path: "train.autosave_interval", label: "Autosave-Intervall", type: "int", min: 1, help: "Steps zwischen Autosaves" },
+      { path: "train.autosave_keep", label: "Autosave-Versionen behalten", type: "int", min: 1 },
+      { path: "train.qa_val_fraction", label: "QA-Val-Anteil", type: "float", min: 0, max: 0.5, step: 0.01 },
+      { path: "train.qa_test_fraction", label: "QA-Test-Anteil", type: "float", min: 0, max: 0.5, step: 0.01, help: "separater Paragraph-disjunkter Test-Split" },
+      { path: "train.qa_curriculum", label: "QA-Kurriculum", type: "bool", help: "erste Epoche mit kurzen Fragen beginnen" },
       { path: "train.num_threads", label: "CPU-Threads", type: "int", min: 1 },
       { path: "train.log_interval", label: "Log-Intervall", type: "int", min: 1 },
       { path: "train.seed", label: "Train-Seed", type: "int", min: 0 },
@@ -915,6 +926,9 @@ function validateDraft() {
   req(num("train.lr_stagnation_threshold") >= 0, "train.lr_stagnation_threshold", "Slope-Schwelle muss >= 0 sein.");
   req(num("train.lr_ema_alpha") > 0 && num("train.lr_ema_alpha") <= 1, "train.lr_ema_alpha", "Slope-EMA Alpha muss in (0, 1] sein.");
   req(num("train.autosave_interval") >= 1, "train.autosave_interval", "Autosave-Intervall muss >= 1 sein.");
+  req(num("train.autosave_keep") >= 1, "train.autosave_keep", "Autosave-Versionen müssen >= 1 sein.");
+  req(num("train.qa_test_fraction") >= 0 && num("train.qa_test_fraction") < 1, "train.qa_test_fraction", "QA-Test-Anteil muss in [0, 1) liegen.");
+  req(num("train.qa_val_fraction") + num("train.qa_test_fraction") < 1, "train.qa_val_fraction", "QA-Val + QA-Test muss < 1 sein.");
   req(Array.isArray(cfg.activations.spaces) && cfg.activations.spaces.length > 0, "activations.spaces", "Mindestens einen Space auswählen.");
   req(num("clustering.n_bins") >= 2, "clustering.n_bins", "n_bins muss >= 2 sein.");
   req(num("clustering.pca_grid_dims") >= 2, "clustering.pca_grid_dims", "PCA-Grid-Dims muss >= 2 sein.");
@@ -1002,6 +1016,7 @@ async function applyDraftAndStart(action) {
     refresh: "Daten neu laden und Pre-Training starten",
     pretrain: "Pre-Training gestartet",
     posttrain: "Post-Training gestartet",
+    warmstart: "Warmstart aus geladenem Modell gestartet",
   };
   try {
     const res = await api("/api/config", {
@@ -1335,8 +1350,44 @@ function renderWorkflow(st) {
     if (btn) {
       btn.textContent = s.label;
       btn.disabled = !!s.disabled;
+      btn.title = s.disabled ? `Nicht verfügbar: ${s.status}` : "";
     }
   });
+  let next;
+  if (!dataDone) {
+    next = { title: "Daten ansehen / laden", desc: "Prüfe Korpus und Tokenizer, bevor du trainierst.", label: "Daten öffnen", action: () => clickTab("data") };
+  } else if (!preReady) {
+    next = { title: "Pre-Training starten", desc: "Modell lernt zuerst den Zarathustra-Text (Stufe 1).", label: "Pre-Training starten", action: () => applyDraftAndStart("pretrain") };
+  } else if (!postReady) {
+    next = { title: "Post-Training starten", desc: "Modell lernt Fragen & Antworten mit Answer-Only-Loss (Stufe 2).", label: "Post-Training starten", action: () => applyDraftAndStart("posttrain") };
+  } else if (!analysisDone) {
+    next = { title: "Analyse auf allen Daten starten", desc: "Aktivierungen, Cluster, Metriken und Voronoi einmal auf dem ganzen Korpus berechnen.", label: "Analyse starten", action: () => startFullAnalysis() };
+  } else {
+    next = { title: "Fragen an das Modell stellen", desc: "Alles ist bereit — teste das trainierte Modell im Fragen-Tab.", label: "Frage stellen", action: () => clickTab("qa") };
+  }
+  S.nextStepAction = next.action;
+  if ($("homeNextTitle")) $("homeNextTitle").textContent = next.title;
+  if ($("homeNextDesc")) $("homeNextDesc").textContent = next.desc;
+  if ($("btnNextStep")) $("btnNextStep").textContent = next.label;
+}
+
+function renderTrainingPlan(st) {
+  const box = $("trainingPlan");
+  if (!box || !st.training_plan) return;
+  const p = st.training_plan;
+  const bp = st.batch_plan || {};
+  const rows = [
+    ["Pre-Schritte", p.max_steps],
+    ["Post-Schritte", p.qa_max_steps],
+    ["Effektive Batch-Größe", `${p.effective_batch_size}${bp.auto ? " (auto)" : ""}`],
+    ["Kontext", p.context_length],
+    ["Tokens / Step", Number(p.tokens_per_step || 0).toLocaleString("de-DE")],
+    ["Train-Tokens / Epoche", p.train_tokens_epoch ? Number(p.train_tokens_epoch).toLocaleString("de-DE") : "–"],
+    ["Epochen (Pre, ca.)", p.epochs_pretrain_estimate != null ? fmtNum(p.epochs_pretrain_estimate, 1) : "–"],
+    ["QA-Train-Beispiele", p.qa_train_examples || "–"],
+    ["Device", p.device],
+  ];
+  box.innerHTML = rows.map(([k, v]) => `<div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(String(v ?? "–"))}</div>`).join("");
 }
 
 function renderHomeStatus(st) {
@@ -1526,6 +1577,11 @@ function renderRunComparison() {
     ["QA Perplexity", "qa_eval.perplexity", "num"],
     ["QA Acc noisy", "qa_eval.by_style.noisy.token_accuracy", "pct"],
     ["QA Acc clean", "qa_eval.by_style.clean.token_accuracy", "pct"],
+    ["QA Test Exact", "qa_test_eval.exact_match", "pct"],
+    ["QA Test Token-Acc", "qa_test_eval.token_accuracy", "pct"],
+    ["QA Gen Exact", "qa_test_eval.generation.exact_match", "pct"],
+    ["QA Gen F1", "qa_test_eval.generation.token_f1", "num"],
+    ["QA Gen Grounded", "qa_test_eval.generation.source_grounded_rate", "pct"],
   ];
   const fmt = (v, kind) => {
     if (v == null) return "–";
@@ -1546,6 +1602,59 @@ function renderRunComparison() {
       <div class="v">A: ${escapeHtml(fmt(va, kind))} · B: ${escapeHtml(fmt(vb, kind))} · Δ ${escapeHtml(delta)}</div>`;
   }).join("");
   box.innerHTML = rows;
+  const drawCompare = (canvasId, valueKey, yLabel) => {
+    const canvas = $(canvasId);
+    if (!canvas) return;
+    const series = [];
+    [[a, "#60a5fa", "A"], [b, "#c084fc", "B"]].forEach(([run, color, tag]) => {
+      const hist = run.history || [];
+      const pts = hist
+        .filter((e) => e[valueKey] != null)
+        .map((e) => [Number(e.step), Number(e[valueKey])]);
+      if (pts.length) series.push({ name: `${tag} ${valueKey}`, color, points: pts });
+    });
+    drawLineChart(canvas, series, { xLabel: "step", yLabel, empty: "Keine Kurvendaten in der Run-Historie." });
+  };
+  drawCompare("runCompareChart", "val_loss", "val loss");
+  drawCompare("runCompareLrChart", "lr", "learning rate");
+}
+
+async function exportRunZip() {
+  try {
+    const token = getAuthToken();
+    const url = "/api/runs/export?models=0" + (token ? `&token=${encodeURIComponent(token)}` : "");
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "";
+    a.click();
+    toast("Run-Export wird heruntergeladen.");
+  } catch (err) {
+    toast(String(err.message || err), "error");
+  }
+}
+
+function importRunZip(ev) {
+  const file = ev.target?.files?.[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = async () => {
+    try {
+      const dataUrl = String(reader.result || "");
+      const b64 = dataUrl.includes(",") ? dataUrl.split(",", 1)[1] : dataUrl;
+      const res = await api("/api/runs/import", {
+        method: "POST",
+        body: JSON.stringify({ zip_base64: b64 }),
+      });
+      toast(`Run importiert (${(res.imported || []).length} Dateien). Seite neu laden für volle Wirkung.`);
+      loadRuns();
+      pollStatus();
+    } catch (err) {
+      toast(`Run-Import fehlgeschlagen: ${err.message || err}`, "error");
+    } finally {
+      ev.target.value = "";
+    }
+  };
+  reader.readAsDataURL(file);
 }
 
 function renderHomeStageCard(st, stageKey) {
@@ -1640,6 +1749,15 @@ function renderHomeStageCard(st, stageKey) {
       const bs = summary.qa_eval.by_style || {};
       if (bs.clean) kv.push(["QA Acc clean", fmtPct(bs.clean.token_accuracy)]);
       if (bs.noisy) kv.push(["QA Acc noisy", fmtPct(bs.noisy.token_accuracy)]);
+      if (summary.qa_test_eval) {
+        kv.push(["QA Test Exact", fmtPct(summary.qa_test_eval.exact_match)]);
+        kv.push(["QA Test Token-Acc", fmtPct(summary.qa_test_eval.token_accuracy)]);
+        if (summary.qa_test_eval.generation) {
+          kv.push(["QA Gen Exact", fmtPct(summary.qa_test_eval.generation.exact_match)]);
+          kv.push(["QA Gen F1", fmtNum(summary.qa_test_eval.generation.token_f1, 3)]);
+          kv.push(["QA Gen Grounded", fmtPct(summary.qa_test_eval.generation.source_grounded_rate)]);
+        }
+      }
     }
   } else {
     kv = [["Status", isPre ? "noch nicht trainiert" : (preReady ? "noch nicht trainiert" : "wartet auf Pre-Training")]];
@@ -1750,6 +1868,18 @@ function renderStatus(st) {
   renderLiveTraining(st);
   renderLiveFeature(st);
   renderReadiness(st.readiness);
+  renderTrainingPlan(st);
+  if ($("networkWarn")) {
+    const srv = st.config?.server || {};
+    const exposed = srv.host === "0.0.0.0" || srv.host === "::";
+    const noToken = !String(srv.auth_token || "").trim();
+    if (exposed && noToken) {
+      $("networkWarn").textContent = `Netzwerk: ${srv.host}:${srv.port || "?"} · kein API-Token`;
+      $("networkWarn").classList.remove("hidden");
+    } else {
+      $("networkWarn").classList.add("hidden");
+    }
+  }
   renderHomeStatus(st);
   if (S.lastTab === "training" && !S.training) renderTrainingLive(st);
 
@@ -4980,11 +5110,13 @@ async function loadAutosavePrompt() {
     S.autosaveInfo = res.latest;
     const a = res.latest;
     if ($("autosaveExtraSteps")) {
-      $("autosaveExtraSteps").value = (a.step != null && a.max_steps != null && Number(a.step) >= Number(a.max_steps)) ? 500 : 0;
+      const done = a.completed || String(a.status || "") === "finished" || (a.step != null && a.max_steps != null && Number(a.step) >= Number(a.max_steps));
+      $("autosaveExtraSteps").value = done ? 500 : 0;
     }
     const stageLabel = a.stage === "posttrain" ? "Post-Training (Fragen/Antworten)" : "Pre-Training (Text)";
     const rows = [
       ["Stage", stageLabel],
+      ["Status", a.status || (a.completed ? "finished" : "running")],
       ["Step", `${a.step ?? "?"} / ${a.max_steps ?? "?"}`],
       ["Best Val Loss", fmtNum(a.best_val_loss, 4)],
       ["Letzter Val Loss", fmtNum(a.last_val_loss, 4)],

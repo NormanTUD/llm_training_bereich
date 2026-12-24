@@ -49,6 +49,8 @@
     "qa_max_steps": 1500,
     "qa_learning_rate": 0.0005,
     "qa_val_fraction": 0.1,
+    "qa_test_fraction": 0.1,
+    "qa_curriculum": false,
     "eval_interval": 100,
     "eval_batches": 10,
     "learning_rate": 0.003,
@@ -70,6 +72,7 @@
     "checkpoint_selection": "best",
     "autosave": true,
     "autosave_interval": 50,
+    "autosave_keep": 3,
     "quick": false,
     "seed": 42,
     "gpu_memory_fraction": 0.8

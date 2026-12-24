@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
 import random
+import subprocess
 import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
@@ -440,3 +442,26 @@ def auto_batch_plan(config: Any) -> Dict[str, Any]:
         "safety_factor": 1.25 if device_type == "cuda" else 2.0,
     }
 
+def code_revision() -> str:
+    try:
+        root = Path(__file__).resolve().parent.parent
+        return subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=str(root),
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+            text=True,
+        ).strip()
+    except Exception:
+        return ""
+
+
+def file_sha256(path: str | Path) -> str:
+    target = Path(path)
+    if not target.exists() or not target.is_file():
+        return ""
+    h = hashlib.sha256()
+    with target.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()

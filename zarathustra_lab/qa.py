@@ -499,8 +499,9 @@ def evaluate_qa_metrics(
     config: Any,
     device: Any,
     max_examples: int = 100,
+    max_generation_examples: int = 20,
 ) -> Dict[str, Any]:
-    """Teacher-forced QA metrics on held-out questions (answer-only targets)."""
+    """Teacher-forced QA metrics plus free greedy-generation metrics."""
     import numpy as np
     import torch
 
@@ -580,6 +581,64 @@ def evaluate_qa_metrics(
             }
         return out
 
+    def _norm_words(text: str) -> List[str]:
+        return re.findall(r"[a-zäöüß0-9]+", clean_text(text).casefold())
+
+    gen_rows = rows[: max(0, int(max_generation_examples))]
+    gen_exact = 0
+    gen_f1_sum = 0.0
+    gen_grounded = 0
+    gen_chars: List[int] = []
+    gen_tokens: List[int] = []
+    for row in gen_rows:
+        prompt_ids = [bos] + [
+            int(i) for i in tokenizer.encode(format_qa_prompt(row["question"]), add_special_tokens=False).ids
+        ]
+        if len(prompt_ids) >= ctx:
+            prompt_ids = prompt_ids[-ctx:]
+        generated: List[int] = []
+        cur = list(prompt_ids)
+        answer_tokens_est = len(tokenizer.encode(" " + clean_text(row["answer"]), add_special_tokens=False).ids)
+        max_new = min(max(8, answer_tokens_est + 6), 48, max(1, ctx - len(cur)))
+        for _ in range(max_new):
+            x = torch.as_tensor(cur[-ctx:], dtype=torch.long, device=device).unsqueeze(0)
+            with torch.inference_mode():
+                logits, _ = model(x)
+            nxt = int(logits[0, -1].argmax(dim=-1).item())
+            if nxt == eos:
+                break
+            generated.append(nxt)
+            cur.append(nxt)
+        pred = tokenizer.decode(generated, skip_special_tokens=True).strip()
+        pred_norm = clean_text(pred)
+        ref_norm = clean_text(row["answer"])
+        src_norm = clean_text(row.get("source", ""))
+        if pred_norm.casefold() == ref_norm.casefold():
+            gen_exact += 1
+        p_words = _norm_words(pred)
+        r_words = _norm_words(ref_norm)
+        if p_words and r_words:
+            common: Dict[str, int] = {}
+            for w in p_words:
+                common[w] = common.get(w, 0) + 1
+            overlap = 0
+            for w in r_words:
+                if common.get(w, 0) > 0:
+                    overlap += 1
+                    common[w] -= 1
+            prec = overlap / len(p_words)
+            rec = overlap / len(r_words)
+            f1 = (2 * prec * rec / (prec + rec)) if (prec + rec) > 0 else 0.0
+        else:
+            f1 = 0.0
+        gen_f1_sum += f1
+        if pred_norm and (
+            pred_norm.casefold() in src_norm.casefold()
+            or ref_norm.casefold() in pred_norm.casefold()
+        ):
+            gen_grounded += 1
+        gen_chars.append(len(pred_norm))
+        gen_tokens.append(len(generated))
     mean_loss = float(np.mean(losses)) if losses else None
     return {
         "n": len(rows),
@@ -590,6 +649,14 @@ def evaluate_qa_metrics(
         "perplexity": float(np.exp(mean_loss)) if mean_loss is not None else None,
         "by_kind": finalize(buckets["by_kind"]),
         "by_style": finalize(buckets["by_style"]),
+        "generation": {
+            "n": len(gen_rows),
+            "exact_match": (gen_exact / len(gen_rows)) if gen_rows else None,
+            "token_f1": (gen_f1_sum / len(gen_rows)) if gen_rows else None,
+            "source_grounded_rate": (gen_grounded / len(gen_rows)) if gen_rows else None,
+            "avg_chars": float(np.mean(gen_chars)) if gen_chars else None,
+            "avg_tokens": float(np.mean(gen_tokens)) if gen_tokens else None,
+        },
     }
 
 def format_qa_example(question: str, answer: str) -> str:
@@ -598,6 +665,86 @@ def format_qa_example(question: str, answer: str) -> str:
 
 def format_qa_prompt(question: str) -> str:
     return f"{FRAGE_PREFIX}{clean_text(question)}{QA_SEPARATOR}{ANTWORT_PREFIX}"
+
+
+def split_qa_rows(
+    rows: Sequence[Dict[str, Any]],
+    val_fraction: float,
+    test_fraction: float,
+    seed: int,
+    pretrain_val_indices: Optional[Sequence[int]] = None,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Split QA rows paragraph-disjointly into train/val/test."""
+    import numpy as np
+
+    rng = np.random.default_rng(int(seed) + 991)
+    n = len(rows)
+    if n < 3:
+        return list(rows), [], []
+    pre_val = set(int(i) for i in (pretrain_val_indices or []))
+    test_rows: List[Dict[str, Any]] = []
+    rest: List[Dict[str, Any]] = []
+    if pre_val:
+        for row in rows:
+            if row.get("paragraph_index") in pre_val:
+                test_rows.append(row)
+            else:
+                rest.append(row)
+    if not test_rows or not rest:
+        test_rows = []
+        rest = list(rows)
+
+    def split_groups(items: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        groups: Dict[Any, List[Dict[str, Any]]] = {}
+        for row in items:
+            key = row.get("paragraph_index", id(row))
+            groups.setdefault(key, []).append(row)
+        keys = list(groups.keys())
+        perm = rng.permutation(len(keys)).tolist()
+        keys = [keys[i] for i in perm]
+        n_val_target = max(1, int(round(n * float(val_fraction))))
+        val: List[Dict[str, Any]] = []
+        train: List[Dict[str, Any]] = []
+        for key in keys:
+            if len(val) < n_val_target:
+                val.extend(groups[key])
+            else:
+                train.extend(groups[key])
+        if not train and len(val) > len(groups[keys[0]]):
+            # Extremely small datasets: keep at least one paragraph for training.
+            first_key = keys[0]
+            train = list(groups[first_key])
+            val = [r for r in val if r.get("paragraph_index") != first_key]
+        return train, val
+
+    train_rows, val_rows = split_groups(rest)
+    if test_rows:
+        target_test = max(1, int(round(n * float(test_fraction))))
+        if len(test_rows) > target_test:
+            perm = rng.permutation(len(test_rows)).tolist()
+            test_rows = [test_rows[i] for i in perm[:target_test]]
+    else:
+        # Fallback: paragraph-disjoint random test split from all rows.
+        groups: Dict[Any, List[Dict[str, Any]]] = {}
+        for row in rows:
+            groups.setdefault(row.get("paragraph_index", id(row)), []).append(row)
+        keys = list(groups.keys())
+        perm = rng.permutation(len(keys)).tolist()
+        keys = [keys[i] for i in perm]
+        target_test = max(1, int(round(n * float(test_fraction))))
+        test_rows = []
+        remaining_keys = []
+        for key in keys:
+            if len(test_rows) < target_test:
+                test_rows.extend(groups[key])
+            else:
+                remaining_keys.append(key)
+        rest_rows = [row for key in remaining_keys for row in groups[key]]
+        train_rows, val_rows = split_groups(rest_rows)
+    rng.shuffle(train_rows)
+    rng.shuffle(val_rows)
+    rng.shuffle(test_rows)
+    return train_rows, val_rows, test_rows
 
 
 def build_qa_sequences(config: Any, tokenizer: Any, log=print) -> Dict[str, Any]:
@@ -612,13 +759,15 @@ def build_qa_sequences(config: Any, tokenizer: Any, log=print) -> Dict[str, Any]
     ids_map = {name: int(tokenizer.token_to_id(name)) for name in ("<bos>", "<eos>", "<unk>")}
     bos, eos = ids_map["<bos>"], ids_map["<eos>"]
 
-    rng = np.random.default_rng(int(config.train.seed))
-    perm = rng.permutation(len(rows))
-    n_val = max(1, int(round(len(rows) * float(config.train.qa_val_fraction))))
-    n_val = min(n_val, max(0, len(rows) - 1))
-    val_idx = set(int(i) for i in perm[:n_val])
-    train_rows = [rows[i] for i in range(len(rows)) if i not in val_idx]
-    val_rows = [rows[i] for i in range(len(rows)) if i in val_idx]
+    split_info = read_json(run_dir / "split.json", default={})
+    pretrain_val_indices = split_info.get("val_indices") if split_info else None
+    train_rows, val_rows, test_rows = split_qa_rows(
+        rows,
+        float(config.train.qa_val_fraction),
+        float(getattr(config.train, "qa_test_fraction", 0.1)),
+        int(config.train.seed),
+        pretrain_val_indices=pretrain_val_indices,
+    )
 
     def encode_example(row: Dict[str, Any]) -> Dict[str, Any]:
         prompt = format_qa_prompt(row["question"])
@@ -640,10 +789,13 @@ def build_qa_sequences(config: Any, tokenizer: Any, log=print) -> Dict[str, Any]
 
     train_ids, train_mask, train_encoded = encode_rows(train_rows)
     val_ids, val_mask, val_encoded = encode_rows(val_rows)
+    test_ids, test_mask, test_encoded = encode_rows(test_rows)
     np.save(run_dir / "qa_train_ids.npy", np.asarray(train_ids, dtype=np.int32))
     np.save(run_dir / "qa_val_ids.npy", np.asarray(val_ids, dtype=np.int32))
     np.save(run_dir / "qa_train_mask.npy", np.asarray(train_mask, dtype=np.int8))
     np.save(run_dir / "qa_val_mask.npy", np.asarray(val_mask, dtype=np.int8))
+    np.save(run_dir / "qa_test_ids.npy", np.asarray(test_ids, dtype=np.int32))
+    np.save(run_dir / "qa_test_mask.npy", np.asarray(test_mask, dtype=np.int8))
 
     example_lengths = []
     ctx = int(config.model.context_length)
@@ -662,10 +814,14 @@ def build_qa_sequences(config: Any, tokenizer: Any, log=print) -> Dict[str, Any]
         "question_styles": question_styles,
         "n_train": len(train_rows),
         "n_val": len(val_rows),
+        "n_test": len(test_rows),
+        "split_strategy": "paragraph_disjoint",
         "n_tokens_train": len(train_ids),
         "n_tokens_val": len(val_ids),
+        "n_tokens_test": len(test_ids),
         "n_answer_tokens_train": int(sum(train_mask)),
         "n_answer_tokens_val": int(sum(val_mask)),
+        "n_answer_tokens_test": int(sum(test_mask)),
         "answer_only_loss": True,
         "example_tokens_mean": float(np.mean(example_lengths)) if example_lengths else 0.0,
         "example_tokens_max": int(max(example_lengths)) if example_lengths else 0,
@@ -677,7 +833,7 @@ def build_qa_sequences(config: Any, tokenizer: Any, log=print) -> Dict[str, Any]
     write_json(run_dir / "qa_meta.json", meta)
     log(
         f"QA-Tokens: {meta['n_examples']} Beispiele "
-        f"({meta['n_train']} Train / {meta['n_val']} Val), "
+        f"({meta['n_train']} Train / {meta['n_val']} Val / {meta['n_test']} Test), "
         f"{meta['n_tokens_train']} Train-Tokens, "
         f"Beispiel-Länge Ø {meta['example_tokens_mean']:.1f} / max {meta['example_tokens_max']} Tokens."
     )
@@ -695,6 +851,10 @@ def build_qa_sequences(config: Any, tokenizer: Any, log=print) -> Dict[str, Any]
         "examples": rows,
         "train_examples": train_encoded,
         "val_examples": val_encoded,
+        "test_examples": test_encoded,
         "train_rows": train_rows,
         "val_rows": val_rows,
+        "test_rows": test_rows,
+        "test_ids": np.asarray(test_ids, dtype=np.int32),
+        "test_mask": np.asarray(test_mask, dtype=np.int8),
     }

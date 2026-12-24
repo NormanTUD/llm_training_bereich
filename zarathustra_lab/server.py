@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import io
 import json
 import mimetypes
 import shutil
@@ -9,6 +11,7 @@ import threading
 import time
 import traceback
 import urllib.parse
+import zipfile
 import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -136,6 +139,18 @@ class AppHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/runs":
                 self._send_json({"runs": self.runtime.run_history()})
+                return
+            if path == "/api/runs/export":
+                include_models = self._qstr(q, "models", "0") in {"1", "true", "yes"}
+                payload = self._export_run_zip(include_models=include_models)
+                filename = f"zarathustra_run_{int(time.time())}.zip"
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "application/zip")
+                self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+                self.send_header("Content-Length", str(len(payload)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(payload)
                 return
             if path == "/api/qa":
                 qa_path = Path(self.runtime.config.data.qa_path)
@@ -363,6 +378,12 @@ class AppHandler(BaseHTTPRequestHandler):
                     started = self.runtime.start_pipeline(
                         retrain=False, refresh_data=True, mode="pretrain"
                     )
+                elif action == "warmstart":
+                    started = self.runtime.start_pipeline(
+                        retrain=False,
+                        mode=str(body.get("stage", "pretrain")),
+                        warm_start=True,
+                    )
                 elif action == "resume":
                     stage = str(body.get("stage", "pretrain"))
                     if stage not in {"pretrain", "posttrain"}:
@@ -449,6 +470,16 @@ class AppHandler(BaseHTTPRequestHandler):
                 )
                 self._send_json(result)
                 return
+            if path == "/api/runs/import":
+                encoded = str(body.get("zip_base64", ""))
+                if not encoded:
+                    raise ValueError("zip_base64 fehlt.")
+                if "," in encoded and encoded.startswith("data:"):
+                    encoded = encoded.split(",", 1)[1]
+                raw = base64.b64decode(encoded)
+                result = self._import_run_zip(raw)
+                self._send_json(result)
+                return
             if path == "/api/shutdown":
                 self._send_json({"ok": True})
                 threading.Thread(target=self.server.shutdown, daemon=True).start()
@@ -507,6 +538,84 @@ class AppHandler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     # ------------------------------------------------------------- payloads
+    def _export_run_zip(self, include_models: bool = False) -> bytes:
+        run_dir = self.runtime.run_dir
+        allowed_patterns = [
+            "config.json",
+            "model_meta.json",
+            "training_history.json",
+            "qa_training_history.json",
+            "run_history.json",
+            "dataset.json",
+            "token_meta.json",
+            "qa_meta.json",
+            "autosave_*.json",
+            "autosave_*.pt",
+        ]
+        if include_models:
+            allowed_patterns.extend(
+                [
+                    "model_best.pt",
+                    "model_last.pt",
+                    "model_stage1_best.pt",
+                    "model_stage1_last.pt",
+                    "model_stage2_best.pt",
+                    "model_stage2_last.pt",
+                ]
+            )
+        files: List[Path] = []
+        for pattern in allowed_patterns:
+            files.extend(sorted(run_dir.glob(pattern)))
+        seen = set()
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for path in files:
+                if not path.is_file() or path.name in seen:
+                    continue
+                seen.add(path.name)
+                arcname = (run_dir.name + "/" + path.name) if False else path.name
+                zf.write(path, arcname=arcname)
+        return buf.getvalue()
+
+    def _import_run_zip(self, raw: bytes) -> Dict[str, Any]:
+        run_dir = self.runtime.run_dir
+        ensure = Path(run_dir)
+        ensure.mkdir(parents=True, exist_ok=True)
+        allowed_exact = {
+            "config.json", "model_meta.json", "training_history.json",
+            "qa_training_history.json", "run_history.json", "dataset.json",
+            "token_meta.json", "qa_meta.json",
+        }
+        imported: List[str] = []
+        with zipfile.ZipFile(io.BytesIO(raw), "r") as zf:
+            for info in zf.infolist():
+                if info.is_dir():
+                    continue
+                name = Path(info.filename).name
+                if "/" in info.filename or "\\" in info.filename:
+                    # allow one folder prefix but use basename only
+                    pass
+                is_allowed = (
+                    name in allowed_exact
+                    or (name.startswith("autosave_") and name.endswith((".json", ".pt")))
+                    or (
+                        name.startswith("model_")
+                        and name.endswith(".pt")
+                        and name in {
+                            "model_best.pt", "model_last.pt",
+                            "model_stage1_best.pt", "model_stage1_last.pt",
+                            "model_stage2_best.pt", "model_stage2_last.pt",
+                        }
+                    )
+                )
+                if not is_allowed:
+                    continue
+                data = zf.read(info)
+                (ensure / name).write_bytes(data)
+                imported.append(name)
+        self.runtime.state.log(f"Run-Import: {len(imported)} Dateien importiert.")
+        return {"ok": True, "imported": imported}
+
     def _gpu_payload(self) -> Dict[str, Any]:
         now = time.time()
         if (

@@ -42,6 +42,20 @@ einfach mit `python3` ausführen kannst.
   per Fingerprint gecacht und bei unverändertem Modell/Config wiederverwendet.
 - **Netzwerk-Schutz:** optionaler `server.auth_token`; wenn gesetzt, sind alle
   `/api/*`-Endpunkte token-geschützt (`X-Auth-Token` oder `?token=...`).
+- **Ehrliche QA-Evals:** Paragraph-disjunkter Train/Val/Test-Split
+  (`qa_test_fraction`), Test-Metriken nur am Ende, Aufschlüsselung nach
+  Fragetyp/Stil sowie freie Greedy-Generierung (Exact, Token-F1, Grounding,
+  Antwortlänge).
+- **Exaktes Batching:** Attention-Maske für Padding, antwort-erhaltende
+  Kontextkürzung, optionales QA-Kurriculum.
+- **GPU-Robustheit:** automatische OOM-Recovery (Batch halbieren + Retry),
+  RAM-/VRAM-Batchplanung, `nvidia-smi` mit Server-Cache.
+- **Autosave-Rotation & Status:** `autosave_keep` Versionen, Status
+  (`running`/`finished`/`stopped`), +N-Steps-Fortsetzung und getrennter
+  Warmstart aus geladenem Modell mit neuer Config.
+- **Trainingsplan-Vorschau & nächster Schritt:** Startseite zeigt den
+  empfohlenen nächsten Schritt; Pipeline zeigt Schritte, Batch, Tokens/Step,
+  Epochen-Schätzung. Runs lassen sich als ZIP exportieren/importieren.
 - Trainingsdaten: Zarathustra von Project Gutenberg (mit Spiegeln und lokalem
   Fallback), inklusive bereinigter Text, Paragraph-Split und Holdout.
 - Aktivierungen pro Layer:

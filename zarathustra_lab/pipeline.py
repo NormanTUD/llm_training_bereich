@@ -69,6 +69,8 @@ from .utils import (
     auto_batch_plan,
     configure_device_backend,
     ensure_dir,
+    code_revision,
+    file_sha256,
     format_bytes,
     get_device,
     read_gpu_memory,
@@ -879,6 +881,7 @@ class Runtime:
         mode: str = "pretrain",
         resume: bool = False,
         extra_steps: int = 0,
+        warm_start: bool = False,
     ) -> bool:
         with self.lock:
             if self.is_running():
@@ -912,13 +915,14 @@ class Runtime:
                 "training_stage": mode,
                 "resumed": bool(resume),
                 "extra_steps": int(extra_steps or 0),
+                "warm_start": bool(warm_start),
             }
             self.state.live_history.clear()
             self.state.stage_status = {s: "pending" for s in STAGES}
             self.state.stage_progresses = {s: 0.0 for s in STAGES}
             self.pipeline_thread = threading.Thread(
                 target=self._pipeline_worker,
-                args=(retrain, refresh_data, mode, resume, extra_steps),
+                args=(retrain, refresh_data, mode, resume, extra_steps, warm_start),
                 daemon=True,
                 name="zarathustra-pipeline",
             )
@@ -1007,6 +1011,7 @@ class Runtime:
         mode: str = "pretrain",
         resume: bool = False,
         extra_steps: int = 0,
+        warm_start: bool = False,
     ) -> None:
         try:
             cfg = self.config
@@ -1056,24 +1061,25 @@ class Runtime:
                     )
                 stage1_best = self.run_dir / "model_stage1_best.pt"
                 stage1_last = self.run_dir / "model_stage1_last.pt"
-                if not stage1_best.exists() and not stage1_last.exists():
-                    if (
-                        (self.run_dir / "model_best.pt").exists()
-                        and model_meta.get("fingerprint") == model_fp
-                    ):
-                        shutil.copy2(self.run_dir / "model_best.pt", stage1_best)
-                        if (self.run_dir / "model_last.pt").exists():
-                            shutil.copy2(self.run_dir / "model_last.pt", stage1_last)
-                    else:
+                if not warm_start:
+                    if not stage1_best.exists() and not stage1_last.exists():
+                        if (
+                            (self.run_dir / "model_best.pt").exists()
+                            and model_meta.get("fingerprint") == model_fp
+                        ):
+                            shutil.copy2(self.run_dir / "model_best.pt", stage1_best)
+                            if (self.run_dir / "model_last.pt").exists():
+                                shutil.copy2(self.run_dir / "model_last.pt", stage1_last)
+                        else:
+                            raise RuntimeError(
+                                "Post-Training braucht zuerst ein abgeschlossenes Pre-Training "
+                                "(Stufe 1 auf dem Text). Bitte zuerst „Pre-Training“ starten."
+                            )
+                    if not model_meta or model_meta.get("fingerprint") != model_fp:
                         raise RuntimeError(
-                            "Post-Training braucht zuerst ein abgeschlossenes Pre-Training "
-                            "(Stufe 1 auf dem Text). Bitte zuerst „Pre-Training“ starten."
+                            "Das Pre-Training passt nicht zur aktuellen Modell-/Trainings-Config. "
+                            "Bitte zuerst Pre-Training neu starten."
                         )
-                if not model_meta or model_meta.get("fingerprint") != model_fp:
-                    raise RuntimeError(
-                        "Das Pre-Training passt nicht zur aktuellen Modell-/Trainings-Config. "
-                        "Bitte zuerst Pre-Training neu starten."
-                    )
                 ensure_qa_dataset(cfg, dataset["paragraphs"], log=self.state.log)
                 qa_fp = qa_fingerprint(cfg)
                 self.state.extra["training_stage"] = "posttrain"
@@ -1085,7 +1091,22 @@ class Runtime:
                 )
                 qa_data = build_qa_sequences(cfg, tokenizer, log=self.state.log)
                 resume_state = None
-                if resume:
+                if warm_start:
+                    with self.model_lock:
+                        warm_model = self.model
+                    if warm_model is None:
+                        raise RuntimeError(
+                            "Warmstart braucht ein geladenes Modell. Bitte zuerst ein Modell laden."
+                        )
+                    model = build_model(cfg.model, tokenizer.get_vocab_size())
+                    try:
+                        model.load_state_dict(warm_model.state_dict())
+                    except Exception as exc:  # noqa: BLE001
+                        raise RuntimeError(
+                            f"Geladenes Modell passt nicht zur aktuellen Modell-Config: {exc}"
+                        ) from exc
+                    self.state.log("Post-Training Warmstart aus geladenem Modell (neuer Optimizer).")
+                elif resume:
                     resume_state = self._load_autosave_payload(
                         "posttrain",
                         cfg,
@@ -1153,6 +1174,7 @@ class Runtime:
                         cfg,
                         self.device,
                         max_examples=100,
+                        max_generation_examples=12,
                     )
                     qa_summary["qa_eval"] = qa_eval
                     hist_path = self.run_dir / "qa_training_history.json"
@@ -1168,6 +1190,33 @@ class Runtime:
                 except Exception as exc:  # noqa: BLE001
                     qa_eval = {"error": str(exc)}
                     self.state.log(f"QA-Eval fehlgeschlagen: {exc}")
+                qa_test_eval: Dict[str, Any] = {}
+                try:
+                    if qa_data.get("test_rows"):
+                        test_model, _ = load_best_model(cfg, self.device)
+                        test_model.set_mlp_mode(cfg.activations.mlp_mode)
+                        qa_test_eval = evaluate_qa_metrics(
+                            test_model,
+                            tokenizer,
+                            qa_data.get("test_rows", []),
+                            cfg,
+                            self.device,
+                            max_examples=200,
+                        )
+                        qa_summary["qa_test_eval"] = qa_test_eval
+                        hist_path = self.run_dir / "qa_training_history.json"
+                        hist_data = read_json(hist_path, default={})
+                        hist_data["qa_test_eval"] = qa_test_eval
+                        write_json(hist_path, hist_data)
+                        self.state.log(
+                            "QA-Test-Eval: "
+                            f"Token-Acc {qa_test_eval.get('token_accuracy')} · "
+                            f"Exact {qa_test_eval.get('exact_match')} · "
+                            f"PPL {qa_test_eval.get('perplexity')}"
+                        )
+                except Exception as exc:  # noqa: BLE001
+                    qa_test_eval = {"error": str(exc)}
+                    self.state.log(f"QA-Test-Eval fehlgeschlagen: {exc}")
                 meta = dict(model_meta)
                 meta.update(
                     {
@@ -1180,6 +1229,7 @@ class Runtime:
                         "qa_training": qa_summary,
                         "qa": qa_data["meta"],
                         "qa_eval": qa_eval,
+                        "qa_test_eval": qa_test_eval,
                     }
                 )
                 write_json(self.run_dir / "model_meta.json", meta)
@@ -1203,9 +1253,16 @@ class Runtime:
                             "lr_reductions": qa_summary.get("lr_reductions"),
                             "num_parameters": qa_summary.get("num_parameters"),
                             "answer_only_loss": bool(qa_summary.get("answer_only_loss")),
+                            "history": qa_summary.get("history", []),
                             "qa_eval": qa_eval,
+                            "qa_test_eval": qa_test_eval,
                             "model_fp": model_fp,
                             "qa_fp": qa_fp,
+                            "text_sha256": dataset["stats"]["text_sha256"],
+                            "qa_sha256": qa_data["meta"].get("qa_sha256"),
+                            "checkpoint_sha256": file_sha256(self.run_dir / "model_stage2_best.pt"),
+                            "code_revision": code_revision(),
+                            "config": cfg.to_dict(),
                         }
                     )
                 except Exception as exc:  # noqa: BLE001
@@ -1220,6 +1277,8 @@ class Runtime:
                         model_fp,
                         text_sha=dataset["stats"]["text_sha256"],
                     )
+                    need_train = True
+                elif warm_start:
                     need_train = True
                 else:
                     need_train = (
@@ -1237,7 +1296,23 @@ class Runtime:
                         "Pre-Training Stufe 1: trainiere auf dem Zarathustra-Text selbst ..."
                     )
                     set_seed(cfg.train.seed)
+                    warm_model = None
+                    if warm_start:
+                        with self.model_lock:
+                            warm_model = self.model
+                        if warm_model is None:
+                            raise RuntimeError(
+                                "Warmstart braucht ein geladenes Modell. Bitte zuerst ein Modell laden."
+                            )
                     model = build_model(cfg.model, tokenizer.get_vocab_size())
+                    if warm_model is not None:
+                        try:
+                            model.load_state_dict(warm_model.state_dict())
+                        except Exception as exc:  # noqa: BLE001
+                            raise RuntimeError(
+                                f"Geladenes Modell passt nicht zur aktuellen Modell-Config: {exc}"
+                            ) from exc
+                        self.state.log("Pre-Training Warmstart aus geladenem Modell (neuer Optimizer).")
                     stage1_summary = train_model(
                         cfg,
                         model,
@@ -1311,7 +1386,12 @@ class Runtime:
                                 "lr_reductions": stage1_summary.get("lr_reductions"),
                                 "num_parameters": stage1_summary.get("num_parameters"),
                                 "answer_only_loss": False,
+                                "history": stage1_summary.get("history", []),
                                 "model_fp": model_fp,
+                                "text_sha256": dataset["stats"]["text_sha256"],
+                                "checkpoint_sha256": file_sha256(self.run_dir / "model_stage1_best.pt"),
+                                "code_revision": code_revision(),
+                                "config": cfg.to_dict(),
                             }
                         )
                     except Exception as exc:  # noqa: BLE001
@@ -2129,13 +2209,20 @@ class Runtime:
                 self.state.log("Config gespeichert (ohne Lauf).")
                 return {"action": "save", "started": False}
 
-            if action in {"train", "retrain", "refresh", "pretrain", "posttrain"}:
+            if action in {"train", "retrain", "refresh", "pretrain", "posttrain", "warmstart"}:
                 self.ready = False
                 self.full_artifacts_valid = False
                 self.model_ready = False
                 self.scorer = None
                 self.cluster_models = {}
-                if action == "posttrain":
+                if action == "warmstart":
+                    self.start_pipeline(
+                        retrain=False,
+                        refresh_data=False,
+                        mode="pretrain",
+                        warm_start=True,
+                    )
+                elif action == "posttrain":
                     self.start_pipeline(retrain=True, refresh_data=False, mode="posttrain")
                 else:
                     self.start_pipeline(
@@ -2318,14 +2405,35 @@ class Runtime:
                 "label": data.get("stage_label"),
                 "answer_only_loss": data.get("answer_only_loss"),
                 "qa_eval": data.get("qa_eval"),
+                "qa_test_eval": data.get("qa_test_eval"),
             }
 
         model_fp = self.config.model_fingerprint()
         qa_fp = qa_fingerprint(self.config)
         pre_summary = _stage_summary("training_history.json")
         post_summary = _stage_summary("qa_training_history.json")
-        snap["batch_plan"] = auto_batch_plan(self.config)
+        batch_plan_now = auto_batch_plan(self.config)
+        snap["batch_plan"] = batch_plan_now
         snap["gpu"] = read_gpu_memory()
+        token_meta_now = read_json(self.run_dir / "token_meta.json", default={})
+        n_train_tokens = int(token_meta_now.get("n_tokens_train", 0) or 0)
+        ctx_now = int(self.config.model.context_length)
+        steps_now = int(self.config.train.max_steps)
+        qa_steps_now = int(self.config.train.qa_max_steps)
+        batch_now = int(batch_plan_now.get("batch_size", 1))
+        tokens_per_step = batch_now * ctx_now
+        snap["training_plan"] = {
+            "max_steps": steps_now,
+            "qa_max_steps": qa_steps_now,
+            "effective_batch_size": batch_now,
+            "context_length": ctx_now,
+            "tokens_per_step": tokens_per_step,
+            "train_tokens_epoch": n_train_tokens,
+            "epochs_pretrain_estimate": (steps_now * tokens_per_step / n_train_tokens) if n_train_tokens else None,
+            "qa_train_examples": int((read_json(self.run_dir / "qa_meta.json", default={}) or {}).get("n_train", 0) or 0),
+            "qa_examples_per_step_estimate": batch_now,
+            "device": str(self.device),
+        }
         snap["analysis_pending"] = bool(self.analysis_pending)
         snap["analysis_active"] = bool(self.analysis_active)
         snap["analysis_ready"] = bool(self.ready)

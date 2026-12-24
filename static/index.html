@@ -21,6 +21,7 @@
     <span id="statusBadge" class="badge">idle</span>
     <span id="statusMessage" class="status-message">noch nicht gestartet</span>
     <span id="deviceBadge" class="badge muted"></span>
+    <span id="networkWarn" class="badge warn hidden"></span>
   </div>
 </header>
 
@@ -89,6 +90,14 @@
       <div class="card-head">
         <h2>Workflow</h2>
         <span class="hint">Geführter Ablauf: 1 Daten → 2 Pre-Training → 3 Post-Training → 4 Analyse → 5 Fragen</span>
+      </div>
+      <div class="next-step" id="homeNextStep">
+        <div>
+          <div class="eyebrow">Nächster sinnvoller Schritt</div>
+          <div id="homeNextTitle" style="font-weight:700;margin-top:2px">–</div>
+          <div class="hint" id="homeNextDesc"></div>
+        </div>
+        <button id="btnNextStep" class="btn primary">Weiter</button>
       </div>
       <div class="workflow-grid">
         <div class="flow-step" id="flowStepData">
@@ -297,6 +306,7 @@
             <button id="btnRetrain" class="btn danger">Pre-Training neu</button>
             <button id="btnRefreshData" class="btn ghost">Daten laden &amp; Pre-Training</button>
             <button id="btnAnalyzeFull" class="btn">Analyse auf allen Daten</button>
+            <button id="btnWarmStart" class="btn ghost">Aus geladenem Modell neu</button>
             <button id="btnStop" class="btn danger" disabled>Stoppen</button>
             <button id="btnExplainer" class="btn ghost">Explainer</button>
           </div>
@@ -357,6 +367,14 @@
         (kann dauern). Automatische Builds laufen nach jedem Checkpoint, sofern
         <code>live.enabled</code> aktiv ist.
       </p>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Trainingsplan-Vorschau</h2>
+        <span class="hint">aus aktueller Config, Batch-Plan und Korpusgröße</span>
+      </div>
+      <div id="trainingPlan" class="kv"></div>
     </div>
 
     <div class="card">
@@ -615,8 +633,17 @@
         <label>Run A <select id="runCompareA"></select></label>
         <label>Run B <select id="runCompareB"></select></label>
         <button id="btnCompareRuns" class="btn small">Vergleichen</button>
+        <button id="btnRunExport" class="btn small ghost">Run exportieren</button>
+        <label class="btn small ghost" style="flex-direction:row;align-items:center;text-transform:none;letter-spacing:0;padding:5px 9px;cursor:pointer">
+          Run importieren
+          <input id="importRunFile" type="file" accept=".zip,application/zip" style="display:none">
+        </label>
       </div>
       <div id="runCompareResult" class="kv" style="margin-top:10px"></div>
+      <div class="grid two" style="margin-top:10px;margin-bottom:0">
+        <div><canvas id="runCompareChart" class="chart"></canvas></div>
+        <div><canvas id="runCompareLrChart" class="chart"></canvas></div>
+      </div>
       <div class="table-wrap" style="margin-top:10px">
         <table id="runHistoryTable" class="data-table"></table>
       </div>

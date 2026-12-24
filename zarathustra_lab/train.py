@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import random
+import shutil
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -83,9 +84,26 @@ def _prepare_examples(examples: Sequence[Any], context_length: int) -> List[Tupl
             ids, mask = item[0], item[1]
         ids = [int(x) for x in ids]
         mask = [int(x) for x in mask]
+        if not ids or len(ids) != len(mask):
+            continue
         if len(ids) > max_len:
-            ids = ids[-max_len:]
-            mask = mask[-max_len:]
+            answer_start = next((i for i in range(1, len(mask)) if mask[i] > 0), None)
+            if answer_start is None:
+                continue
+            answer_len = len(ids) - answer_start
+            if answer_len > max_len - 1:
+                continue
+            keep_prompt = max_len - 1 - answer_len
+            if keep_prompt > 0:
+                prompt_tail = ids[max(1, answer_start - keep_prompt) : answer_start]
+                ids = [ids[0]] + prompt_tail + ids[answer_start:]
+                mask = [0] + [0] * len(prompt_tail) + mask[answer_start:]
+            else:
+                ids = ids[answer_start:]
+                mask = mask[answer_start:]
+            if len(ids) > max_len:
+                ids = ids[-max_len:]
+                mask = mask[-max_len:]
         if len(ids) >= 2 and any(m > 0 for m in mask[1:]):
             prepared.append((ids, mask))
     return prepared
@@ -95,10 +113,11 @@ def _collate_prepared_examples(
     batch: Sequence[Tuple[List[int], List[int]]],
     pad_id: int,
     device: torch.device,
-) -> Tuple[torch.Tensor, torch.Tensor]:
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     max_len = max(len(ids) for ids, _ in batch)
     x = torch.full((len(batch), max_len - 1), int(pad_id), dtype=torch.long)
     y = torch.full((len(batch), max_len - 1), -100, dtype=torch.long)
+    attention_mask = torch.zeros((len(batch), max_len - 1), dtype=torch.bool)
     for row, (ids, mask) in enumerate(batch):
         length = len(ids)
         x[row, : length - 1] = torch.as_tensor(ids[:-1], dtype=torch.long)
@@ -109,7 +128,8 @@ def _collate_prepared_examples(
             targets,
             torch.full_like(targets, -100),
         )
-    return x.to(device), y.to(device)
+        attention_mask[row, : length - 1] = True
+    return x.to(device), y.to(device), attention_mask.to(device)
 
 
 class FlatWindowSampler:
@@ -151,7 +171,10 @@ class FlatWindowSampler:
         self.pos = 0
         self.epoch += 1
 
-    def next_batch(self) -> Tuple[torch.Tensor, torch.Tensor]:
+    def set_batch_size(self, batch_size: int) -> None:
+        self.batch_size = max(1, int(batch_size))
+
+    def next_batch(self) -> Tuple[torch.Tensor, torch.Tensor, None]:
         starts: List[int] = []
         while len(starts) < self.batch_size:
             if self.pos >= len(self.order):
@@ -168,7 +191,7 @@ class FlatWindowSampler:
                 [self.loss_mask[s + 1 : s + 1 + self.context_length] for s in starts]
             )
             y = y.masked_fill(mask_y <= 0, -100)
-        return x.to(self.device), y.to(self.device)
+        return x.to(self.device), y.to(self.device), None
 
     def state_dict(self) -> Dict[str, Any]:
         return {"order": list(self.order), "pos": int(self.pos), "epoch": int(self.epoch)}
@@ -189,6 +212,7 @@ class ExampleBatchSampler:
         device: torch.device,
         pad_id: int = 0,
         generator: Optional[torch.Generator] = None,
+        curriculum: bool = False,
     ) -> None:
         self.examples = _prepare_examples(examples, context_length)
         if not self.examples:
@@ -197,6 +221,7 @@ class ExampleBatchSampler:
         self.pad_id = int(pad_id)
         self.device = device
         self.generator = generator
+        self.curriculum = bool(curriculum)
         self.order: List[int] = []
         self.pos = 0
         self.epoch = 0
@@ -204,7 +229,9 @@ class ExampleBatchSampler:
 
     def _refill(self) -> None:
         indices = list(range(len(self.examples)))
-        if self.generator is not None:
+        if self.curriculum and self.epoch == 0:
+            indices.sort(key=lambda i: len(self.examples[i][0]))
+        elif self.generator is not None:
             perm = torch.randperm(len(indices), generator=self.generator).tolist()
             indices = [indices[i] for i in perm]
         else:
@@ -213,7 +240,10 @@ class ExampleBatchSampler:
         self.pos = 0
         self.epoch += 1
 
-    def next_batch(self) -> Tuple[torch.Tensor, torch.Tensor]:
+    def set_batch_size(self, batch_size: int) -> None:
+        self.batch_size = max(1, int(batch_size))
+
+    def next_batch(self) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         selected: List[int] = []
         while len(selected) < self.batch_size:
             if self.pos >= len(self.order):
@@ -250,8 +280,10 @@ def evaluate_examples_loss(
     losses: List[float] = []
     step = max(1, int(batch_size))
     for start in range(0, len(prepared), step):
-        x, y = _collate_prepared_examples(prepared[start : start + step], pad_id, device)
-        _, loss = model(x, targets=y)
+        x, y, attn_mask = _collate_prepared_examples(
+            prepared[start : start + step], pad_id, device
+        )
+        _, loss = model(x, targets=y, attention_mask=attn_mask)
         if loss is not None and torch.isfinite(loss):
             losses.append(float(loss.detach().cpu()))
     model.train()
@@ -364,6 +396,7 @@ def train_model(
             device,
             pad_id=pad_id,
             generator=gen,
+            curriculum=bool(getattr(cfg, "qa_curriculum", False)),
         )
         have_val = bool(val_examples and _prepare_examples(val_examples, config.model.context_length))
     else:
@@ -506,10 +539,15 @@ def train_model(
         val_loss_now: Optional[float],
         stopped_early_flag: bool = False,
         stopped_flag: bool = False,
+        run_status: Optional[str] = None,
     ) -> None:
         if not autosave_enabled:
             return
+        status_now = run_status or (
+            "stopped" if stopped_flag else ("finished" if step_now >= steps_total else "running")
+        )
         summary_now = make_summary(step_now, stopped_early_flag, stopped_flag)
+        summary_now["run_status"] = status_now
         write_json(run_dir / summary_name, summary_now)
         payload: Dict[str, Any] = {
             "format": 1,
@@ -551,6 +589,32 @@ def train_model(
         }
         if device.type == "cuda":
             payload["cuda_rng_state"] = torch.cuda.get_rng_state_all()
+        keep = max(1, int(getattr(cfg, "autosave_keep", 3)))
+        if autosave_path.exists() and keep > 1:
+            for idx in range(keep - 1, 0, -1):
+                for suffix in (".pt", ".json"):
+                    src = run_dir / f"autosave_{stage_name}_prev{idx}{suffix}"
+                    dst = run_dir / f"autosave_{stage_name}_prev{idx + 1}{suffix}"
+                    if src.exists():
+                        if dst.exists():
+                            try:
+                                dst.unlink()
+                            except OSError:
+                                pass
+                        try:
+                            src.replace(dst)
+                        except OSError:
+                            pass
+            for suffix in (".pt", ".json"):
+                src = run_dir / f"autosave_{stage_name}{suffix}"
+                dst = run_dir / f"autosave_{stage_name}_prev1{suffix}"
+                if src.exists():
+                    try:
+                        if dst.exists():
+                            dst.unlink()
+                        shutil.copy2(src, dst)
+                    except OSError:
+                        pass
         tmp = autosave_path.with_suffix(autosave_path.suffix + ".tmp")
         torch.save(payload, tmp)
         tmp.replace(autosave_path)
@@ -564,6 +628,8 @@ def train_model(
             "last_val_loss": val_loss_now,
             "stopped": bool(stopped_flag),
             "stopped_early": bool(stopped_early_flag),
+            "status": status_now,
+            "completed": bool(status_now == "finished" and step_now >= steps_total),
             "elapsed": elapsed_now(),
             "updated_at": now_iso(),
             "saved_at_ts": time.time(),
@@ -596,28 +662,45 @@ def train_model(
         for group in optimizer.param_groups:
             group["lr"] = lr
 
-        if train_sampler is not None:
-            x, y = train_sampler.next_batch()
-        else:
-            x, y = get_batch(
-                train_t,
-                batch_size,
-                config.model.context_length,
-                device,
-                gen,
-                train_mask_t,
-            )
-        optimizer.zero_grad(set_to_none=True)
-        with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_amp):
-            _, loss = model(x, targets=y)
-        if loss is None:
-            raise RuntimeError("Modell lieferte keinen Loss.")
-        scaler.scale(loss).backward()
-        if cfg.grad_clip > 0:
-            scaler.unscale_(optimizer)
-            torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip)
-        scaler.step(optimizer)
-        scaler.update()
+        while True:
+            try:
+                attention_mask = None
+                if train_sampler is not None:
+                    x, y, attention_mask = train_sampler.next_batch()
+                else:
+                    x, y = get_batch(
+                        train_t,
+                        batch_size,
+                        config.model.context_length,
+                        device,
+                        gen,
+                        train_mask_t,
+                    )
+                optimizer.zero_grad(set_to_none=True)
+                with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_amp):
+                    _, loss = model(x, targets=y, attention_mask=attention_mask)
+                if loss is None:
+                    raise RuntimeError("Modell lieferte keinen Loss.")
+                scaler.scale(loss).backward()
+                if cfg.grad_clip > 0:
+                    scaler.unscale_(optimizer)
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip)
+                scaler.step(optimizer)
+                scaler.update()
+                break
+            except torch.cuda.OutOfMemoryError:
+                if device.type != "cuda" or batch_size <= 1:
+                    raise
+                torch.cuda.empty_cache()
+                batch_size = max(1, batch_size // 2)
+                if train_sampler is not None and hasattr(train_sampler, "set_batch_size"):
+                    train_sampler.set_batch_size(batch_size)
+                optimizer.zero_grad(set_to_none=True)
+                _log(
+                    state,
+                    f"{log_label}: CUDA OOM — Batch auf {batch_size} reduziert, "
+                    "versuche Schritt erneut.",
+                )
 
         loss_value = float(loss.detach().cpu())
         running_loss.append(loss_value)
@@ -822,7 +905,13 @@ def train_model(
 
     summary = make_summary(step, stopped_early, stopped)
     write_json(run_dir / summary_name, summary)
-    save_autosave(step, last_val, stopped_early_flag=stopped_early, stopped_flag=stopped)
+    save_autosave(
+        step,
+        last_val,
+        stopped_early_flag=stopped_early,
+        stopped_flag=stopped,
+        run_status=("stopped" if stopped else "finished"),
+    )
     _log(
         state,
         f"{log_label}: fertig nach {step} Schritten, bestes Modell step {best_step}, "

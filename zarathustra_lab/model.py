@@ -23,20 +23,27 @@ class CausalSelfAttention(nn.Module):
         self.qkv = nn.Linear(cfg.d_model, 3 * cfg.d_model, bias=False)
         self.proj = nn.Linear(cfg.d_model, cfg.d_model, bias=False)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self, x: torch.Tensor, attention_mask: Optional[torch.Tensor] = None
+    ) -> torch.Tensor:
         b, t, c = x.shape
         qkv = self.qkv(x)
         q, k, v = qkv.chunk(3, dim=-1)
         q = q.view(b, t, self.n_heads, self.head_dim).transpose(1, 2)
         k = k.view(b, t, self.n_heads, self.head_dim).transpose(1, 2)
         v = v.view(b, t, self.n_heads, self.head_dim).transpose(1, 2)
+        attn_mask = None
+        if attention_mask is not None:
+            causal = torch.ones((t, t), dtype=torch.bool, device=x.device).tril()
+            key_valid = attention_mask[:, None, None, :].to(dtype=torch.bool)
+            attn_mask = key_valid & causal[None, None, :, :]
         y = F.scaled_dot_product_attention(
             q,
             k,
             v,
-            attn_mask=None,
+            attn_mask=attn_mask,
             dropout_p=self.dropout if self.training else 0.0,
-            is_causal=True,
+            is_causal=attn_mask is None,
         )
         y = y.transpose(1, 2).contiguous().view(b, t, c)
         return self.proj(y)
@@ -66,9 +73,12 @@ class Block(nn.Module):
         self.drop_mlp = nn.Dropout(cfg.dropout)
 
     def forward(
-        self, x: torch.Tensor, return_activations: bool = False
+        self,
+        x: torch.Tensor,
+        return_activations: bool = False,
+        attention_mask: Optional[torch.Tensor] = None,
     ) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
-        attn_out = self.attn(self.ln1(x))
+        attn_out = self.attn(self.ln1(x), attention_mask=attention_mask)
         x = x + self.drop_attn(attn_out)
         mlp_hidden, mlp_out = self.mlp(self.ln2(x))
         x = x + self.drop_mlp(mlp_out)
@@ -115,6 +125,7 @@ class TinyGPT(nn.Module):
         idx: torch.Tensor,
         targets: Optional[torch.Tensor] = None,
         return_activations: bool = False,
+        attention_mask: Optional[torch.Tensor] = None,
     ):
         b, t = idx.shape
         if t > self.cfg.context_length:
@@ -131,7 +142,11 @@ class TinyGPT(nn.Module):
             acts["mlp"] = []
 
         for block in self.blocks:
-            x, parts = block(x, return_activations=return_activations)
+            x, parts = block(
+                x,
+                return_activations=return_activations,
+                attention_mask=attention_mask,
+            )
             if return_activations:
                 acts["residual"].append(x)
                 acts["attention"].append(parts["attn_out"])

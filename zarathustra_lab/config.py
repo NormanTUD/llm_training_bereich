@@ -72,6 +72,8 @@ class TrainConfig:
     qa_max_steps: int = 1500
     qa_learning_rate: float = 5e-4
     qa_val_fraction: float = 0.1
+    qa_test_fraction: float = 0.1
+    qa_curriculum: bool = False
     eval_interval: int = 100
     eval_batches: int = 10
     learning_rate: float = 3e-3
@@ -93,6 +95,7 @@ class TrainConfig:
     checkpoint_selection: str = "best"  # best | last
     autosave: bool = True
     autosave_interval: int = 50
+    autosave_keep: int = 3
     quick: bool = False
     seed: int = 42
 
@@ -355,6 +358,12 @@ class Config:
             raise ValueError("train.qa_learning_rate muss > 0 sein.")
         if not (0.0 <= tr.qa_val_fraction < 1.0):
             raise ValueError("train.qa_val_fraction muss in [0, 1) liegen.")
+        if not (0.0 <= tr.qa_test_fraction < 1.0):
+            raise ValueError("train.qa_test_fraction muss in [0, 1) liegen.")
+        if tr.qa_val_fraction + tr.qa_test_fraction >= 1.0:
+            raise ValueError("train.qa_val_fraction + qa_test_fraction muss < 1 sein.")
+        if tr.autosave_keep < 1:
+            raise ValueError("train.autosave_keep muss >= 1 sein.")
         if tr.eval_interval < 1 or tr.eval_batches < 1:
             raise ValueError("train.eval_interval und eval_batches muessen >= 1 sein.")
         if tr.num_threads < 1:

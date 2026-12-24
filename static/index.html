@@ -93,6 +93,88 @@
       <div class="progress"><div id="homeOverallProgress" class="progress-fill"></div></div>
     </div>
 
+    <div class="stat-grid">
+      <div class="stat-card">
+        <div class="stat-label">Status</div>
+        <div class="stat-value" id="homeStatusValue">–</div>
+        <div class="hint" id="homeStageValue">–</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Modell</div>
+        <div class="stat-value" id="homeModelValue">–</div>
+        <div class="hint">Checkpoint &amp; Step</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Korpus</div>
+        <div class="stat-value" id="homeCorpusValue">–</div>
+        <div class="hint">Text &amp; Absätze</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Fragen/Antworten</div>
+        <div class="stat-value" id="homeQaValue">–</div>
+        <div class="hint">Stufe-2-Datensatz</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Batch-Größe</div>
+        <div class="stat-value" id="homeBatchValue">–</div>
+        <div class="hint" id="homeBatchHint">RAM-auto (max. 70 %, ohne Swap)</div>
+      </div>
+    </div>
+
+    <div class="grid live-grid">
+      <div class="card training-stage-card">
+        <div class="card-head">
+          <div>
+            <h2>1 · Pre-Training</h2>
+            <span class="hint">Stufe 1: lernt auf dem Zarathustra-Text selbst</span>
+          </div>
+          <span class="badge muted" id="homePreBadge">–</span>
+        </div>
+        <div class="row gap" style="margin-bottom:10px">
+          <button id="btnHomePretrain" class="btn primary">Pre-Training starten</button>
+          <button id="btnHomeResumePretrain" class="btn ghost" disabled>Weiter trainieren</button>
+          <span class="hint" id="homePreHint">Manueller Start, unabhängig von Stufe 2.</span>
+        </div>
+        <canvas id="homePreLossChart" class="chart"></canvas>
+        <div id="homePreMetrics" class="kv" style="margin-top:10px"></div>
+      </div>
+      <div class="card training-stage-card">
+        <div class="card-head">
+          <div>
+            <h2>2 · Post-Training</h2>
+            <span class="hint">Stufe 2: trainiert auf Fragen &amp; Antworten (mit Tippfehlern)</span>
+          </div>
+          <span class="badge muted" id="homePostBadge">–</span>
+        </div>
+        <div class="row gap" style="margin-bottom:10px">
+          <button id="btnHomePosttrain" class="btn primary">Post-Training starten</button>
+          <button id="btnHomeResumePosttrain" class="btn ghost" disabled>Weiter trainieren</button>
+          <span class="hint" id="homePostHint">Startet erst auf Klick und nutzt das Pre-Training als Basis.</span>
+        </div>
+        <canvas id="homePostLossChart" class="chart"></canvas>
+        <div id="homePostMetrics" class="kv" style="margin-top:10px"></div>
+      </div>
+    </div>
+
+    <div class="card hidden" id="gpuSmiCard">
+      <div class="card-head">
+        <div>
+          <h2>GPU · nvidia-smi</h2>
+          <span class="hint" id="gpuSmiHint"></span>
+        </div>
+        <span class="badge muted" id="gpuSmiBadge">–</span>
+      </div>
+      <div id="gpuSmiLive" class="gpu-live-stats"></div>
+      <canvas id="gpuHistoryChart" class="chart gpu-chart"></canvas>
+      <div class="table-wrap" style="max-height:150px; margin-top:10px">
+        <table id="gpuSmiTable" class="data-table"></table>
+      </div>
+      <details class="gpu-raw-details">
+        <summary>nvidia-smi Rohausgabe</summary>
+        <pre id="gpuSmiRaw" class="log" style="max-height:110px; margin-top:8px"></pre>
+      </details>
+    </div>
+
     <div class="card">
       <div class="card-head">
         <h2>Workflow</h2>
@@ -140,69 +222,6 @@
       </div>
     </div>
 
-    <div class="stat-grid">
-      <div class="stat-card">
-        <div class="stat-label">Status</div>
-        <div class="stat-value" id="homeStatusValue">–</div>
-        <div class="hint" id="homeStageValue">–</div>
-      </div>
-      <div class="stat-card">
-        <div class="stat-label">Modell</div>
-        <div class="stat-value" id="homeModelValue">–</div>
-        <div class="hint">Checkpoint &amp; Step</div>
-      </div>
-      <div class="stat-card">
-        <div class="stat-label">Korpus</div>
-        <div class="stat-value" id="homeCorpusValue">–</div>
-        <div class="hint">Text &amp; Absätze</div>
-      </div>
-      <div class="stat-card">
-        <div class="stat-label">Fragen/Antworten</div>
-        <div class="stat-value" id="homeQaValue">–</div>
-        <div class="hint">Stufe-2-Datensatz</div>
-      </div>
-      <div class="stat-card">
-        <div class="stat-label">Batch-Größe</div>
-        <div class="stat-value" id="homeBatchValue">–</div>
-        <div class="hint" id="homeBatchHint">RAM-auto (max. 70 %, ohne Swap)</div>
-      </div>
-    </div>
-
-    <div class="grid two stage-grid">
-      <div class="card training-stage-card">
-        <div class="card-head">
-          <div>
-            <h2>1 · Pre-Training</h2>
-            <span class="hint">Stufe 1: lernt auf dem Zarathustra-Text selbst</span>
-          </div>
-          <span class="badge muted" id="homePreBadge">–</span>
-        </div>
-        <div class="row gap" style="margin-bottom:10px">
-          <button id="btnHomePretrain" class="btn primary">Pre-Training starten</button>
-          <button id="btnHomeResumePretrain" class="btn ghost" disabled>Weiter trainieren</button>
-          <span class="hint" id="homePreHint">Manueller Start, unabhängig von Stufe 2.</span>
-        </div>
-        <canvas id="homePreLossChart" class="chart"></canvas>
-        <div id="homePreMetrics" class="kv" style="margin-top:10px"></div>
-      </div>
-      <div class="card training-stage-card">
-        <div class="card-head">
-          <div>
-            <h2>2 · Post-Training</h2>
-            <span class="hint">Stufe 2: trainiert auf Fragen &amp; Antworten (mit Tippfehlern)</span>
-          </div>
-          <span class="badge muted" id="homePostBadge">–</span>
-        </div>
-        <div class="row gap" style="margin-bottom:10px">
-          <button id="btnHomePosttrain" class="btn primary">Post-Training starten</button>
-          <button id="btnHomeResumePosttrain" class="btn ghost" disabled>Weiter trainieren</button>
-          <span class="hint" id="homePostHint">Startet erst auf Klick und nutzt das Pre-Training als Basis.</span>
-        </div>
-        <canvas id="homePostLossChart" class="chart"></canvas>
-        <div id="homePostMetrics" class="kv" style="margin-top:10px"></div>
-      </div>
-    </div>
-
     <div class="card">
       <div class="card-head">
         <h2>Live-Aktivität</h2>
@@ -216,20 +235,6 @@
           <pre id="homeLiveLog" class="log" style="max-height:180px"></pre>
         </div>
       </div>
-    </div>
-
-    <div class="card hidden" id="gpuSmiCard">
-      <div class="card-head">
-        <h2>GPU · nvidia-smi</h2>
-        <div class="row gap">
-          <span class="badge muted" id="gpuSmiBadge">–</span>
-          <span class="hint" id="gpuSmiHint"></span>
-        </div>
-      </div>
-      <div class="table-wrap" style="max-height:220px">
-        <table id="gpuSmiTable" class="data-table"></table>
-      </div>
-      <pre id="gpuSmiRaw" class="log" style="max-height:120px; margin-top:10px"></pre>
     </div>
 
     <div class="card">

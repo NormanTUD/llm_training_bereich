@@ -87,6 +87,8 @@ const S = {
   autosaveInfo: null,
   autosavePrompted: false,
   gpuSmiLoading: false,
+  gpuHistory: [],
+  gpuHistoryStart: null,
   runs: [],
   nextStepAction: null,
   networkInfo: null,
@@ -554,6 +556,7 @@ function initControls() {
     if (S.lastTab === "training" && S.training) renderTraining();
     if (S.lastTab === "layerpca" && S.layerPca) renderLayerPcaCharts();
     if (S.lastTab === "generator" && S.universe) renderUniverseCharts();
+    if (S.lastTab === "home") renderGpuHistoryChart();
   }, 140));
 }
 
@@ -5135,6 +5138,22 @@ async function loadNetworkInfo() {
   if (S.status) renderStatus(S.status);
 }
 
+function renderGpuHistoryChart() {
+  const canvas = $("gpuHistoryChart");
+  if (!canvas) return;
+  const hist = S.gpuHistory || [];
+  const series = [
+    { name: "GPU-Auslastung %", color: "#5eead4", points: hist.map((h) => [h.t, h.util]) },
+    { name: "Speicherbus %", color: "#60a5fa", points: hist.map((h) => [h.t, h.memBus]) },
+    { name: "VRAM-Belegung %", color: "#a78bfa", points: hist.map((h) => [h.t, h.vram]) },
+  ];
+  drawLineChart(canvas, series, {
+    xLabel: "Zeit (s)",
+    yLabel: "Prozent",
+    empty: "Warte auf nvidia-smi-Daten ...",
+  });
+}
+
 async function refreshGpuSmi() {
   if (S.gpuSmiLoading) return;
   S.gpuSmiLoading = true;
@@ -5195,6 +5214,39 @@ async function refreshGpuSmi() {
       }
     }
     if (raw) raw.textContent = res.available ? (res.raw || "–") : (res.error || "nvidia-smi nicht verfügbar");
+    if (res.available && res.gpus?.length) {
+      const g = res.gpus[0];
+      const used = Number(g.memory_used_mb) || 0;
+      const total = Number(g.memory_total_mb) || 0;
+      const vramPct = total > 0 ? 100 * used / total : 0;
+      const now = Number(res.updated_at || Date.now() / 1000);
+      if (S.gpuHistoryStart == null) S.gpuHistoryStart = now;
+      const powerPct = (g.power_draw_w != null && g.power_limit_w)
+        ? 100 * Number(g.power_draw_w) / Number(g.power_limit_w)
+        : null;
+      S.gpuHistory.push({
+        t: Math.max(0, now - S.gpuHistoryStart),
+        util: g.utilization_gpu != null ? Number(g.utilization_gpu) : 0,
+        memBus: g.utilization_memory != null ? Number(g.utilization_memory) : 0,
+        vram: vramPct,
+        temp: g.temperature_c != null ? Number(g.temperature_c) : null,
+        power: g.power_draw_w != null ? Number(g.power_draw_w) : null,
+        powerPct,
+      });
+      if (S.gpuHistory.length > 180) S.gpuHistory.splice(0, S.gpuHistory.length - 180);
+      if ($("gpuSmiLive")) {
+        const tile = (label, value) => `<div class="gpu-live-stat"><div class="lbl">${escapeHtml(label)}</div><div class="val">${escapeHtml(value)}</div></div>`;
+        $("gpuSmiLive").innerHTML = [
+          tile("GPU-Auslastung", `${fmtNum(g.utilization_gpu, 0)} %`),
+          tile("Speicherbus", `${fmtNum(g.utilization_memory, 0)} %`),
+          tile("VRAM", `${vramPct.toFixed(0)} % (${used.toFixed(0)} MB)`),
+          tile("Temperatur", g.temperature_c != null ? `${fmtNum(g.temperature_c, 0)} °C` : "–"),
+          tile("Power", g.power_draw_w != null ? `${fmtNum(g.power_draw_w, 0)} W` : "–"),
+          tile("Fan", g.fan_percent != null ? `${fmtNum(g.fan_percent, 0)} %` : "–"),
+        ].join("");
+      }
+      renderGpuHistoryChart();
+    }
   } catch (err) {
     if ($("gpuSmiBadge")) $("gpuSmiBadge").textContent = "offline";
     if ($("gpuSmiHint")) $("gpuSmiHint").textContent = String(err.message || err);

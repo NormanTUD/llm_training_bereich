@@ -521,7 +521,7 @@ def train_model(
             steps_total = auto_steps
     if auto_steps_used:
         basis_steps = auto_target_steps if convergence_stop and auto_target_steps else steps_total
-        eval_every = max(1, min(int(cfg.eval_interval), max(1, basis_steps // 5)))
+        eval_every = max(1, min(int(cfg.eval_interval), max(1, basis_steps // 10)))
         warmup = min(warmup, max(1, basis_steps // 10))
 
     adaptive_lr = bool(getattr(cfg, "adaptive_lr", False))
@@ -1133,6 +1133,28 @@ def train_model(
                     significant_improvements += 1
                 else:
                     stale += 1
+            if (
+                convergence_stop
+                and adaptive_lr
+                and previous_best is not None
+                and math.isfinite(score)
+                and score > previous_best + max(
+                    min_improvement_abs,
+                    min_improvement_rel * max(abs(previous_best), 1e-6),
+                )
+                and lr_current > lr_min * 1.001
+            ):
+                new_lr = max(lr_min, lr_current * lr_decay)
+                lr_reductions += 1
+                _log(
+                    state,
+                    f"{log_label}: Val-Loss schlechter als Bestwert ({score:.5f} > {previous_best:.5f}) — "
+                    f"LR reduziert auf {new_lr:.2e}.",
+                )
+                lr_current = new_lr
+                val_stagnation = 0
+                stagnation_steps = 0
+                lr_cooldown = max(1, lr_patience // 2)
             if convergence_stop:
                 if stale >= convergence_patience:
                     stopped_early = True

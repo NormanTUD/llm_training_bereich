@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Type, TypeVar, get_type_hints
 
 
-CONFIG_REVISION = 20
+CONFIG_REVISION = 21
 
 GUTENBERG_URLS = [
     "https://gutenberg.pglaf.org/7/2/0/7205/7205-0.txt",
@@ -55,8 +55,8 @@ class ModelConfig:
     n_heads: int = 6
     d_model: int = 192
     d_ff: int = 768
-    dropout: float = 0.20
-    label_smoothing: float = 0.05
+    dropout: float = 0.25
+    label_smoothing: float = 0.08
     tie_weights: bool = True
     init_std: float = 0.02
 
@@ -90,15 +90,15 @@ class TrainConfig:
     lr_patience: int = 30
     lr_stagnation_threshold: float = 5e-4
     lr_ema_alpha: float = 0.05
-    val_lr_patience: int = 3
-    val_lr_stagnation_threshold: float = 2e-3
-    weight_decay: float = 5e-2
+    val_lr_patience: int = 2
+    val_lr_stagnation_threshold: float = 1e-3
+    weight_decay: float = 8e-2
     warmup_steps: int = 100
     grad_clip: float = 1.0
     epoch_sampler: bool = True
     patience: int = 5
     convergence_stop: bool = True
-    convergence_patience: int = 8
+    convergence_patience: int = 3
     min_improvement_abs: float = 0.002
     min_improvement_rel: float = 0.001
     num_threads: int = 2

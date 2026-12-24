@@ -557,11 +557,20 @@ const HP_SCHEMA = [
     section: "Training",
     fields: [
       { path: "train.device", label: "Device", type: "select", options: ["auto", "cpu", "cuda", "mps"] },
-      { path: "train.batch_size", label: "Batchsize", type: "int", min: 1 },
+      { path: "train.batch_size", label: "Batchsize (Fallback/fix)", type: "int", min: 1 },
+      { path: "train.auto_batch_size", label: "Batch auto aus RAM", type: "bool", help: "setzt Batchsize automatisch aus RAM-Budget" },
+      { path: "train.batch_ram_fraction", label: "RAM-Anteil (0.7 = 70%)", type: "float", min: 0.05, max: 0.95, step: 0.05, help: "max. Anteil des physischen RAMs; Swap wird abgezogen" },
+      { path: "train.batch_size_max", label: "Max. Batch (auto)", type: "int", min: 1, help: "Obergrenze für die RAM-Automatik" },
       { path: "train.max_steps", label: "Max. Steps", type: "int", min: 1 },
       { path: "train.eval_interval", label: "Eval-Intervall", type: "int", min: 1, help: "Checkpoint-Intervall" },
       { path: "train.eval_batches", label: "Eval-Batches", type: "int", min: 1 },
-      { path: "train.learning_rate", label: "Learning Rate", type: "float", min: 0.000001, step: 0.00001 },
+      { path: "train.learning_rate", label: "Learning Rate (Start)", type: "float", min: 0.000001, step: 0.00001 },
+      { path: "train.adaptive_lr", label: "Adaptive LR (Loss-Slope)", type: "bool", help: "reduziert LR, wenn der Loss stagniert (Ableitung)" },
+      { path: "train.lr_min_factor", label: "LR Min-Faktor", type: "float", min: 0.001, max: 1, step: 0.01 },
+      { path: "train.lr_decay", label: "LR Decay", type: "float", min: 0.05, max: 0.99, step: 0.05 },
+      { path: "train.lr_patience", label: "LR Stagnation-Steps", type: "int", min: 1 },
+      { path: "train.lr_stagnation_threshold", label: "Slope-Schwelle (rel.)", type: "float", min: 0.000001, step: 0.0001 },
+      { path: "train.lr_ema_alpha", label: "Slope-EMA Alpha", type: "float", min: 0.001, max: 1, step: 0.01 },
       { path: "train.weight_decay", label: "Weight Decay", type: "float", min: 0, step: 0.001 },
       { path: "train.warmup_steps", label: "Warmup", type: "int", min: 0 },
       { path: "train.grad_clip", label: "Grad Clip", type: "float", min: 0, step: 0.1 },
@@ -828,10 +837,17 @@ function validateDraft() {
   req(num("model.d_model") % num("model.n_heads") === 0, "model.n_heads", "Heads müssen d_model ohne Rest teilen.");
   req(num("model.d_ff") >= num("model.d_model"), "model.d_ff", "d_ff muss >= d_model sein.");
   req(num("train.batch_size") >= 1, "train.batch_size", "Batchsize muss >= 1 sein.");
+  req(num("train.batch_size_max") >= 1, "train.batch_size_max", "Max. Batch muss >= 1 sein.");
+  req(num("train.batch_ram_fraction") >= 0.05 && num("train.batch_ram_fraction") <= 0.95, "train.batch_ram_fraction", "RAM-Anteil muss in [0.05, 0.95] liegen.");
   req(num("train.max_steps") >= 1, "train.max_steps", "Max. Steps muss >= 1 sein.");
   req(num("train.eval_interval") >= 1, "train.eval_interval", "Eval-Intervall muss >= 1 sein.");
   req(num("train.eval_batches") >= 1, "train.eval_batches", "Eval-Batches muss >= 1 sein.");
   req(num("train.learning_rate") > 0, "train.learning_rate", "Learning Rate muss > 0 sein.");
+  req(num("train.lr_min_factor") > 0 && num("train.lr_min_factor") <= 1, "train.lr_min_factor", "LR Min-Faktor muss in (0, 1] liegen.");
+  req(num("train.lr_decay") > 0 && num("train.lr_decay") < 1, "train.lr_decay", "LR Decay muss in (0, 1) liegen.");
+  req(num("train.lr_patience") >= 1, "train.lr_patience", "LR Stagnation-Steps muss >= 1 sein.");
+  req(num("train.lr_stagnation_threshold") >= 0, "train.lr_stagnation_threshold", "Slope-Schwelle muss >= 0 sein.");
+  req(num("train.lr_ema_alpha") > 0 && num("train.lr_ema_alpha") <= 1, "train.lr_ema_alpha", "Slope-EMA Alpha muss in (0, 1] liegen.");
   req(Array.isArray(cfg.activations.spaces) && cfg.activations.spaces.length > 0, "activations.spaces", "Mindestens einen Space auswählen.");
   req(num("clustering.n_bins") >= 2, "clustering.n_bins", "n_bins muss >= 2 sein.");
   req(num("clustering.pca_grid_dims") >= 2, "clustering.pca_grid_dims", "PCA-Grid-Dims muss >= 2 sein.");
@@ -1204,6 +1220,29 @@ function renderHomeStatus(st) {
   set("homeModelValue", st.model_ready ? `Step ${st.model_step ?? "?"}` : "nicht geladen");
   set("homeCorpusValue", ds.n_paragraphs ? `${Number(ds.n_paragraphs).toLocaleString("de-DE")} Absätze` : "–");
   if (S.qaData?.count != null) set("homeQaValue", `${Number(S.qaData.count).toLocaleString("de-DE")} Paare`);
+  const bp = st.batch_plan || {};
+  const effectiveBatch = st.extra?.batch_size ?? bp.batch_size;
+  if ($("homeBatchValue")) {
+    const autoTag = bp.auto ? " (auto)" : " (fix)";
+    $("homeBatchValue").textContent = effectiveBatch != null ? `${effectiveBatch}${autoTag}` : "–";
+  }
+  if ($("homeBatchHint")) {
+    const hint = $("homeBatchHint");
+    if (bp.ram_total_bytes > 0) {
+      const pct = Math.round(100 * (bp.batch_ram_fraction || 0.7));
+      hint.textContent =
+        `Budget ${fmtBytes(bp.usable_bytes)} · ${pct}% von ${fmtBytes(bp.ram_total_bytes)} RAM · ` +
+        `Swap ${fmtBytes(bp.swap_used_bytes)} abgezogen`;
+      hint.title =
+        `RAM verfügbar: ${fmtBytes(bp.ram_available_bytes)} · Prozess: ${fmtBytes(bp.process_rss_bytes)} · ` +
+        `Modell+Optimizer: ${fmtBytes(bp.model_and_optimizer_bytes)} · ` +
+        `pro Sample: ${fmtBytes(bp.activation_bytes_per_sample)} · ` +
+        `geschätzt für Batch: ${fmtBytes(bp.batch_memory_estimate_bytes)} · ` +
+        `RAM-Limit: ${fmtBytes(bp.ram_cap_bytes)} · Limit-Faktor: ${bp.limiting_factor}`;
+    } else {
+      hint.textContent = "RAM-Info nicht verfügbar (Fallback auf Config-Batch).";
+    }
+  }
   if ($("homeOverallProgress")) $("homeOverallProgress").style.width = `${100 * (st.overall_progress || 0)}%`;
   if ($("homeOverallLabel")) $("homeOverallLabel").textContent = `${Math.round(100 * (st.overall_progress || 0))}%`;
 
@@ -1402,6 +1441,9 @@ function renderStatus(st) {
     ["Run-Dir", st.run_dir],
     ["Laufzeit", fmtDuration(st.elapsed)],
     ["Artefakte", `${art.files?.length ?? 0} Dateien · ${art.total_size_human || fmtBytes(art.total_size || 0)}`],
+    ["Batch", st.batch_plan
+      ? `${st.extra?.batch_size ?? st.batch_plan.batch_size}${st.batch_plan.auto ? " (auto)" : " (fix)"} · Budget ${fmtBytes(st.batch_plan.usable_bytes)} von ${fmtBytes(st.batch_plan.ram_total_bytes)} RAM`
+      : "–"],
     ["Korpus", ds.words ? `${ds.words.toLocaleString("de-DE")} Wörter · ${ds.n_paragraphs} Paragraphen` : "–"],
     ["Fehler", st.error ? "ja (siehe Log)" : "nein"],
   ];

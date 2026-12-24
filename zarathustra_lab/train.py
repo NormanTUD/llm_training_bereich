@@ -10,7 +10,7 @@ import torch
 
 from .config import Config
 from .model import TinyGPT, load_model, save_model
-from .utils import ensure_dir, set_seed, write_json
+from .utils import auto_batch_plan, ensure_dir, set_seed, write_json
 
 
 def _ids_tensor(ids: Sequence[int] | np.ndarray) -> torch.Tensor:
@@ -97,7 +97,17 @@ def train_model(
 
     steps_total = int(cfg.max_steps if max_steps is None else max_steps)
     learning_rate_base = float(cfg.learning_rate if learning_rate is None else learning_rate)
-    batch_size = int(cfg.batch_size if batch_size is None else batch_size)
+    auto_batch_used = batch_size is None and bool(getattr(cfg, "auto_batch_size", False))
+    if batch_size is None:
+        if auto_batch_used:
+            batch_plan = auto_batch_plan(config)
+            batch_size = int(batch_plan["batch_size"])
+        else:
+            batch_plan = None
+            batch_size = int(cfg.batch_size)
+    else:
+        batch_plan = None
+        batch_size = int(batch_size)
     warmup = int(cfg.warmup_steps if warmup_steps is None else warmup_steps)
     eval_every = int(cfg.eval_interval if eval_interval is None else eval_interval)
     eval_every = max(1, min(eval_every, max(1, steps_total)))
@@ -116,9 +126,24 @@ def train_model(
         weight_decay=cfg.weight_decay,
     )
 
+    adaptive_lr = bool(getattr(cfg, "adaptive_lr", False))
+    lr_current = learning_rate_base
+    lr_min = learning_rate_base * float(getattr(cfg, "lr_min_factor", 0.05))
+    lr_decay = float(getattr(cfg, "lr_decay", 0.7))
+    lr_patience = max(1, int(getattr(cfg, "lr_patience", 30)))
+    lr_stagnation_threshold = float(getattr(cfg, "lr_stagnation_threshold", 5e-4))
+    lr_ema_alpha = min(1.0, max(1e-6, float(getattr(cfg, "lr_ema_alpha", 0.05))))
+    loss_ema: Optional[float] = None
+    loss_slope_ema = 0.0
+    stagnation_steps = 0
+    lr_cooldown = 0
+    lr_reductions = 0
+
     def lr_at(step: int) -> float:
         if warmup > 0 and step < warmup:
             return learning_rate_base * max(1e-8, step / warmup)
+        if adaptive_lr:
+            return lr_current
         progress = min(1.0, max(0.0, (step - warmup) / max(1, steps_total - warmup)))
         return learning_rate_base * (0.05 + 0.95 * 0.5 * (1.0 + math.cos(math.pi * progress)))
 
@@ -143,7 +168,8 @@ def train_model(
         state,
         f"{log_label}: "
         f"{model.num_parameters():,} Parameter, device={device}, "
-        f"{steps_total} Schritte, batch={batch_size}, ctx={config.model.context_length}.",
+        f"{steps_total} Schritte, batch={batch_size}{' (auto)' if auto_batch_used else ''}, "
+        f"ctx={config.model.context_length}.",
     )
 
     for step in range(1, steps_total + 1):
@@ -173,6 +199,37 @@ def train_model(
 
         loss_value = float(loss.detach().cpu())
         running_loss.append(loss_value)
+        if adaptive_lr:
+            if loss_ema is None:
+                loss_ema = loss_value
+            else:
+                previous_ema = loss_ema
+                loss_ema = lr_ema_alpha * loss_value + (1.0 - lr_ema_alpha) * loss_ema
+                delta_ema = loss_ema - previous_ema
+                loss_slope_ema = lr_ema_alpha * delta_ema + (1.0 - lr_ema_alpha) * loss_slope_ema
+                if step > warmup:
+                    rel_slope = loss_slope_ema / max(loss_ema, 1e-6)
+                    if rel_slope > -lr_stagnation_threshold:
+                        stagnation_steps += 1
+                    else:
+                        stagnation_steps = max(0, stagnation_steps - 2)
+                    if lr_cooldown > 0:
+                        lr_cooldown -= 1
+                    if (
+                        stagnation_steps >= lr_patience
+                        and lr_cooldown <= 0
+                        and lr_current > lr_min * 1.001
+                    ):
+                        new_lr = max(lr_min, lr_current * lr_decay)
+                        lr_reductions += 1
+                        _log(
+                            state,
+                            f"{log_label}: LR adaptiv reduziert auf {new_lr:.2e} "
+                            f"(Loss-Slope {rel_slope:.2e}, Stagnation {stagnation_steps} Steps).",
+                        )
+                        lr_current = new_lr
+                        stagnation_steps = 0
+                        lr_cooldown = max(1, lr_patience // 2)
         elapsed = time.time() - start_time
         if step == 1:
             save_model(
@@ -204,7 +261,11 @@ def train_model(
                 "step": step,
                 "train_loss": float(np.mean(running_loss[-cfg.log_interval :])),
                 "lr": lr,
+                "lr_reductions": lr_reductions,
+                "loss_slope": loss_slope_ema,
                 "elapsed": elapsed,
+                "batch_size": batch_size,
+                "batch_size_auto": auto_batch_used,
             },
         )
 
@@ -246,7 +307,11 @@ def train_model(
                     "train_loss": train_avg,
                     "val_loss": val_loss,
                     "lr": lr,
+                    "lr_reductions": lr_reductions,
+                    "loss_slope": loss_slope_ema,
                     "elapsed": time.time() - start_time,
+                    "batch_size": batch_size,
+                    "batch_size_auto": auto_batch_used,
                 },
             )
             score = val_loss if not math.isnan(val_loss) else train_avg
@@ -308,6 +373,12 @@ def train_model(
         "device": str(device),
         "num_parameters": model.num_parameters(),
         "have_val": have_val,
+        "effective_batch_size": int(batch_size),
+        "batch_size_auto": bool(auto_batch_used),
+        "lr_schedule": "adaptive_derivative" if adaptive_lr else "cosine_by_step",
+        "lr_reductions": int(lr_reductions),
+        "final_lr": float(lr_current),
+        "batch_plan": batch_plan,
     }
     if extra_summary:
         summary.update(extra_summary)

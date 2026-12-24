@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Type, TypeVar, get_type_hints
 
 
-CONFIG_REVISION = 8
+CONFIG_REVISION = 10
 
 GUTENBERG_URLS = [
     "https://gutenberg.pglaf.org/7/2/0/7205/7205-0.txt",
@@ -63,6 +63,9 @@ class ModelConfig:
 class TrainConfig:
     device: str = "auto"  # auto | cpu | cuda | mps
     batch_size: int = 24
+    auto_batch_size: bool = True
+    batch_size_max: int = 256
+    batch_ram_fraction: float = 0.7
     max_steps: int = 3500
     qa_enabled: bool = True
     qa_max_steps: int = 1500
@@ -70,7 +73,13 @@ class TrainConfig:
     qa_val_fraction: float = 0.1
     eval_interval: int = 100
     eval_batches: int = 10
-    learning_rate: float = 1.5e-3
+    learning_rate: float = 3e-3
+    adaptive_lr: bool = True
+    lr_min_factor: float = 0.05
+    lr_decay: float = 0.7
+    lr_patience: int = 30
+    lr_stagnation_threshold: float = 5e-4
+    lr_ema_alpha: float = 0.05
     weight_decay: float = 3e-2
     warmup_steps: int = 100
     grad_clip: float = 1.0
@@ -313,8 +322,22 @@ class Config:
             raise ValueError("train.device muss auto, cpu, cuda oder mps sein.")
         if tr.batch_size < 1 or tr.max_steps < 1:
             raise ValueError("train.batch_size und train.max_steps muessen >= 1 sein.")
+        if tr.batch_size_max < 1:
+            raise ValueError("train.batch_size_max muss >= 1 sein.")
+        if not (0.05 <= tr.batch_ram_fraction <= 0.95):
+            raise ValueError("train.batch_ram_fraction muss in [0.05, 0.95] liegen.")
         if tr.qa_max_steps < 1:
             raise ValueError("train.qa_max_steps muss >= 1 sein.")
+        if not (0.0 < tr.lr_min_factor <= 1.0):
+            raise ValueError("train.lr_min_factor muss in (0, 1] liegen.")
+        if not (0.0 < tr.lr_decay < 1.0):
+            raise ValueError("train.lr_decay muss in (0, 1) liegen.")
+        if tr.lr_patience < 1:
+            raise ValueError("train.lr_patience muss >= 1 sein.")
+        if tr.lr_stagnation_threshold < 0:
+            raise ValueError("train.lr_stagnation_threshold muss >= 0 sein.")
+        if not (0.0 < tr.lr_ema_alpha <= 1.0):
+            raise ValueError("train.lr_ema_alpha muss in (0, 1] liegen.")
         if tr.qa_learning_rate <= 0:
             raise ValueError("train.qa_learning_rate muss > 0 sein.")
         if not (0.0 <= tr.qa_val_fraction < 1.0):
@@ -436,6 +459,7 @@ class Config:
         self.train.batch_size = min(self.train.batch_size, 16)
         self.train.max_steps = min(self.train.max_steps, 80)
         self.train.qa_max_steps = min(self.train.qa_max_steps, 60)
+        self.train.auto_batch_size = False
         self.train.warmup_steps = min(self.train.warmup_steps, max(1, self.train.max_steps // 10))
         self.train.eval_interval = min(self.train.eval_interval, 40)
         self.train.eval_batches = min(self.train.eval_batches, 5)

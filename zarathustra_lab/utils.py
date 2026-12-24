@@ -199,3 +199,133 @@ def topk_indices(values: np.ndarray, k: int) -> List[int]:
         return []
     idx = np.argpartition(values, -k)[-k:]
     return [int(i) for i in idx[np.argsort(values[idx])[::-1]]]
+
+def read_system_memory() -> Dict[str, Any]:
+    """Read physical RAM and swap info (Linux /proc, safe fallback to zeros)."""
+    info: Dict[str, Any] = {
+        "ram_total_bytes": 0,
+        "ram_available_bytes": 0,
+        "swap_total_bytes": 0,
+        "swap_free_bytes": 0,
+        "swap_used_bytes": 0,
+        "process_rss_bytes": 0,
+    }
+    try:
+        values: Dict[str, int] = {}
+        for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+            key, _, rest = line.partition(":")
+            parts = rest.strip().split()
+            if parts:
+                values[key] = int(parts[0]) * 1024
+        total = int(values.get("MemTotal", 0))
+        available = int(values.get("MemAvailable", values.get("MemFree", 0)))
+        swap_total = int(values.get("SwapTotal", 0))
+        swap_free = int(values.get("SwapFree", 0))
+        info.update(
+            {
+                "ram_total_bytes": total,
+                "ram_available_bytes": available,
+                "swap_total_bytes": swap_total,
+                "swap_free_bytes": swap_free,
+                "swap_used_bytes": max(0, swap_total - swap_free),
+            }
+        )
+    except Exception:
+        pass
+    try:
+        pages = int(Path("/proc/self/statm").read_text(encoding="utf-8").split()[1])
+        page_size = int(os.sysconf("SC_PAGE_SIZE"))
+        info["process_rss_bytes"] = pages * page_size
+    except Exception:
+        pass
+    return info
+
+
+def estimate_model_parameter_count(model_cfg: Any, vocab_size: int) -> int:
+    d = int(model_cfg.d_model)
+    ff = int(model_cfg.d_ff)
+    layers = int(model_cfg.n_layers)
+    ctx = int(model_cfg.context_length)
+    vocab = int(vocab_size)
+    # tok_emb (tied with lm_head) + pos_emb + blocks (qkv, proj, fc1, fc2, LayerNorms) + ln_f
+    return int(vocab * d + ctx * d + layers * (4 * d * d + 2 * d * ff + 4 * d) + 2 * d)
+
+
+def auto_batch_plan(config: Any) -> Dict[str, Any]:
+    """Compute a safe automatic batch size from available physical RAM.
+
+    Budget is ``train.batch_ram_fraction`` of total physical RAM (default 70%).
+    Swap is not treated as free memory; used swap is subtracted conservatively.
+    """
+    mem = read_system_memory()
+    tcfg = config.train
+    mcfg = config.model
+    vocab = int(config.tokenizer.vocab_size)
+    fraction = float(getattr(tcfg, "batch_ram_fraction", 0.7))
+    auto = bool(getattr(tcfg, "auto_batch_size", True))
+    max_batch = max(1, int(getattr(tcfg, "batch_size_max", 256)))
+    configured = max(1, int(tcfg.batch_size))
+
+    params = estimate_model_parameter_count(mcfg, vocab)
+    param_bytes = params * 16  # weights + grads + AdamW states (fp32)
+    d = int(mcfg.d_model)
+    ff = int(mcfg.d_ff)
+    ctx = int(mcfg.context_length)
+    layers = int(mcfg.n_layers)
+    heads = int(mcfg.n_heads)
+    per_token_layer = (6 * d + 2 * ff + heads * ctx) * 4
+    activation_per_sample = int(
+        ctx * (layers * per_token_layer + vocab * 4 + 4 * d * 4) * 2
+    )
+    activation_per_sample = max(1, activation_per_sample)
+
+    total = int(mem["ram_total_bytes"])
+    available = int(mem["ram_available_bytes"])
+    swap_used = int(mem["swap_used_bytes"])
+    rss = int(mem["process_rss_bytes"])
+
+    if total > 0:
+        ram_cap = int(total * fraction)
+        physical_free_no_swap = max(0, available - swap_used)
+        total_cap_minus_process = max(0, ram_cap - rss)
+        usable = min(total_cap_minus_process, physical_free_no_swap)
+        available_for_batch = max(0, usable - param_bytes)
+        by_ram = int(available_for_batch // activation_per_sample)
+        if auto:
+            batch_size = max(1, min(by_ram, max_batch))
+            limiting = "max_batch" if by_ram > max_batch else "ram"
+        else:
+            batch_size = configured
+            limiting = "fixed"
+    else:
+        ram_cap = 0
+        physical_free_no_swap = 0
+        usable = 0
+        by_ram = 0
+        batch_size = configured if not auto else max(1, min(configured, max_batch))
+        limiting = "unbekannt"
+
+    return {
+        "auto": auto,
+        "batch_size": int(batch_size),
+        "configured_batch_size": configured,
+        "max_batch_size": max_batch,
+        "batch_ram_fraction": fraction,
+        "ram_total_bytes": total,
+        "ram_available_bytes": available,
+        "swap_total_bytes": int(mem["swap_total_bytes"]),
+        "swap_free_bytes": int(mem["swap_free_bytes"]),
+        "swap_used_bytes": swap_used,
+        "process_rss_bytes": rss,
+        "ram_cap_bytes": int(ram_cap),
+        "physical_free_no_swap_bytes": int(physical_free_no_swap),
+        "usable_bytes": int(usable),
+        "model_parameter_count": int(params),
+        "model_and_optimizer_bytes": int(param_bytes),
+        "activation_bytes_per_sample": int(activation_per_sample),
+        "batch_memory_estimate_bytes": int(param_bytes + batch_size * activation_per_sample),
+        "by_ram_batch_size": int(by_ram),
+        "limiting_factor": limiting,
+        "safety_factor": 2.0,
+    }
+

@@ -326,6 +326,19 @@ relevanten URLs stehen in `config.example.json` unter `data.urls`.
 Wichtig: Bei `contiguous` ist der Holdout der Schluss des Buchs. Das ist
 absichtlich konservativ, kann aber thematisch anders sein als der Anfang.
 
+
+### Automatische Batch-Größe aus RAM
+
+Mit `train.auto_batch_size = true` (Default) wird die Batch-Größe vor jedem
+Training aus dem verfügbaren physischen RAM berechnet: maximal
+`train.batch_ram_fraction` (Default 70 %) des Gesamt-RAM, abzüglich Prozess-RSS
+und genutztem Swap; Swap zählt nicht als nutzbarer Speicher. Die Schätzung
+berücksichtigt Modell- und AdamW-Zustände sowie Aktivierungen pro Sequenz mit
+Sicherheitsfaktor und begrenzt auf `train.batch_size_max`. Die Startseite zeigt
+die wirksame Batch-Größe und das RAM-Budget; Details im Tooltip und im
+Pipeline-Status. `train.batch_size` dient als Fallback bzw. bei deaktivierter
+Automatik als fester Wert.
+
 ## Modell und Tokenizer
 
 Default (CPU-tauglich, aber auf Memorieren des Beispielsatzes ausgelegt):
@@ -335,8 +348,11 @@ Default (CPU-tauglich, aber auf Memorieren des Beispielsatzes ausgelegt):
 - Kontext 160 Tokens
 - BPE-Vokabular 2048
 - Batch 24, 3500 Schritte, AdamW, Cosine-Schedule
-- Lernrate `1.5e-3`, Warmup 100, Weight Decay `0.03` – schnelleres Lernen als
-  die alten `3e-4`-Defaults, aber mit Regularisierung gegen Overfitting
+- Start-Lernrate `3e-3` mit **adaptiver LR**: Nach kurzem Warmup wird die LR
+  nicht nach Steps heruntergefahren, sondern anhand der aktuellen
+  Loss-Ableitung (EMA-Slope) reduziert, wenn der Loss stagniert
+  (`adaptive_lr`, `lr_decay`, `lr_patience`, `lr_stagnation_threshold`).
+  Weight Decay `0.03` regularisiert gegen Overfitting
 - `dropout = 0.15` in Attention, MLP und Residualverbindungen
 - `num_threads = 2` (auf 2-Kern-CPUs oft schneller als 4 Threads)
 - `patience = 0` (kein vorzeitiges Early Stopping)
@@ -927,13 +943,20 @@ Wichtige Felder:
 | `data.min_context_chars` / `min_context_tokens` | Mindestlänge für Kontext-Match |
 | `model.context_length` | Kontextfenster |
 | `model.n_layers`, `model.d_model` | Modellgröße |
+| `train.learning_rate` | Start-Lernrate |
+| `train.adaptive_lr` | Adaptive LR anhand Loss-Ableitung |
+| `train.lr_decay` / `lr_patience` / `lr_stagnation_threshold` | Wie stark/wann die LR bei Stagnation sinkt |
+| `train.lr_min_factor` | Minimale LR relativ zum Startwert |
 | `train.max_steps` | Trainingsschritte Stufe 1 (Text) |
 | `train.qa_enabled` | Stufe 2 (Fragen/Antworten) aktivieren |
 | `train.qa_max_steps` | Trainingsschritte Stufe 2 (Q&A) |
 | `train.qa_learning_rate` | Lernrate Stufe 2 |
 | `train.qa_val_fraction` | Validierungsanteil der QA-Paare |
 | `data.qa_path` | Pfad zum QA-Datensatz (`data/qa.jsonl`) |
-| `train.batch_size` | Batchsize |
+| `train.batch_size` | Batchsize (Fallback bzw. fix) |
+| `train.auto_batch_size` | Batchsize automatisch aus RAM berechnen |
+| `train.batch_ram_fraction` | RAM-Anteil für Auto-Batch (Default 0.7 = 70 %) |
+| `train.batch_size_max` | Obergrenze für Auto-Batch (Default 256) |
 | `train.device` | `auto`, `cpu`, `cuda`, `mps` |
 | `activations.spaces` | zu extrahierende Spaces |
 | `activations.mlp_mode` | `hidden` oder `out` |

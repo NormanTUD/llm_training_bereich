@@ -65,6 +65,7 @@ from .train import load_best_model, train_model
 from .voronoi import VoronoiAnalyzer, build_voronoi_layer
 from .utils import (
     StopRequested,
+    auto_batch_plan,
     ensure_dir,
     format_bytes,
     get_device,
@@ -1019,7 +1020,6 @@ class Runtime:
                     stop_event=self.stop_event,
                     max_steps=qa_steps,
                     learning_rate=cfg.train.qa_learning_rate,
-                    batch_size=cfg.train.batch_size,
                     warmup_steps=min(cfg.train.warmup_steps, max(1, qa_steps // 10)),
                     eval_interval=min(cfg.train.eval_interval, max(1, qa_steps // 5)),
                     summary_name="qa_training_history.json",
@@ -1888,6 +1888,7 @@ class Runtime:
         qa_fp = qa_fingerprint(self.config)
         pre_summary = _stage_summary("training_history.json")
         post_summary = _stage_summary("qa_training_history.json")
+        snap["batch_plan"] = auto_batch_plan(self.config)
         snap["training_stage"] = self.state.extra.get("training_stage")
         snap["training_stages"] = {
             "pretrain_ready": bool(

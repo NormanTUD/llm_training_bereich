@@ -30,10 +30,10 @@ einfach mit `python3` ausführen kannst.
 - **Sauberes QA-Training:** Stage 2 nutzt Beispiel-Batching mit Padding und
   Answer-Only-Maske (keine zufälligen Fenster ohne Antwort-Tokens), Epochen-
   Sampler und deterministische Val-Auswertung.
-- **Val-basierte Trainingssteuerung:** Konvergenz-Stopp mit `convergence_patience = 3`
-  (Val-Loss muss sich signifikant verbessern; train-loss-Drift allein hält das
-  Training nicht künstlich am Laufen) und LR-Reduktion bei stagnierendem
-  Val-Loss. Stärkere Regularisierung (`dropout 0.25`, `weight_decay 0.08`,
+- **Val-/Train-basierte Trainingssteuerung:** Konvergenz-Stopp mit
+  `convergence_patience = 4`; weitertrainiert, solange Val-Loss **oder**
+  Train-Loss sich signifikant verbessert (getrennte Schwellen
+  `min_improvement_*` für Val und `min_train_improvement_*` für Train). Stärkere Regularisierung (`dropout 0.25`, `weight_decay 0.08`,
   `label_smoothing 0.08`).
 - **Weiter trainieren (+N Steps):** Im Autosave-Dialog können zusätzliche Steps
   angegeben werden; Modell, Optimizer, RNG, Sampler, LR-Zustand und Loss-Kurve

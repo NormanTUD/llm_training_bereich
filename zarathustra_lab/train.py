@@ -591,6 +591,8 @@ def train_model(
     convergence_patience = max(1, int(getattr(cfg, "convergence_patience", 8)))
     min_improvement_abs = float(getattr(cfg, "min_improvement_abs", 0.002))
     min_improvement_rel = float(getattr(cfg, "min_improvement_rel", 0.001))
+    min_train_improvement_abs = float(getattr(cfg, "min_train_improvement_abs", 0.01))
+    min_train_improvement_rel = float(getattr(cfg, "min_train_improvement_rel", 0.01))
 
     if resume:
         def _byte_cpu(value: Any) -> Optional[torch.Tensor]:
@@ -837,7 +839,8 @@ def train_model(
             f"patience={lr_patience}, slope_threshold={lr_stagnation_threshold}, ema_alpha={lr_ema_alpha}), "
             f"val_lr_patience={val_lr_patience}, val_lr_threshold={val_lr_threshold}, "
             f"convergence_stop={convergence_stop} (patience={convergence_patience}, "
-            f"min_abs={min_improvement_abs}, min_rel={min_improvement_rel}).",
+            f"min_abs={min_improvement_abs}, min_rel={min_improvement_rel}, "
+            f"train_min_abs={min_train_improvement_abs}, train_min_rel={min_train_improvement_rel}).",
         )
         if batch_plan:
             _log(
@@ -1091,8 +1094,8 @@ def train_model(
                 train_significant = True
             else:
                 required_train = max(
-                    min_improvement_abs,
-                    min_improvement_rel * max(abs(best_train_eval), 1e-6),
+                    min_train_improvement_abs,
+                    min_train_improvement_rel * max(abs(best_train_eval), 1e-6),
                 )
                 train_improvement = best_train_eval - train_avg
                 if train_improvement > required_train:
@@ -1167,25 +1170,24 @@ def train_model(
                 )
                 improvement = previous_best - score
                 val_significant = improvement > required
-                # Generalization is what counts: do not let slowly drifting train loss
-                # keep an overfitting run alive forever.
-                significant = bool(val_significant)
+                # Continue while either val loss generalizes better OR train loss is
+                # still improving clearly; only stop when both really stagnate.
+                significant = bool(val_significant or train_significant)
                 if significant:
                     stale = 0
                     significant_improvements += 1
                     _log(
                         state,
-                        f"{log_label}: signifikante Val-Verbesserung "
-                        f"(Δ {improvement:.5f} > {required:.5f}, train_sig={train_significant}).",
+                        f"{log_label}: signifikante Verbesserung "
+                        f"(val Δ {improvement:.5f}/{required:.5f}, train_sig={train_significant}).",
                     )
                 else:
                     stale += 1
-                    if train_significant:
-                        _log(
-                            state,
-                            f"{log_label}: Train-Loss verbessert sich noch, aber Val-Loss "
-                            f"nicht signifikant (stale={stale}/{convergence_patience}).",
-                        )
+                    _log(
+                        state,
+                        f"{log_label}: weder Val- noch Train-Loss signifikant besser "
+                        f"(stale={stale}/{convergence_patience}).",
+                    )
             else:
                 significant = improved_strict
                 if significant:

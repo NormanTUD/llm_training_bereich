@@ -13,11 +13,12 @@ einfach mit `python3` ausführen kannst.
 ## Was das Tool kann
 
 - Mini-GPT mit wenigen Layern, Byte-Level-BPE und kleinem Vokabular.
-- **Zweistufiges Training:**
-  1. Stufe 1 lernt auf dem Zarathustra-Text selbst (Next-Token).
-  2. Stufe 2 trainiert auf 1000 Fragen & Antworten, die aus zufälligen
-     Absätzen des Textes erzeugt werden. Danach antwortet das Modell auf
-     Fragen im Format `Frage: …` / `Antwort: …`.
+- **Zweistufiges, getrennt gestartetes Training:**
+  1. **Pre-Training** lernt auf dem Zarathustra-Text selbst (Next-Token).
+  2. **Post-Training** trainiert separat auf 1000 Fragen & Antworten aus
+     zufälligen Absätzen (inkl. Tippfehler, fehlender/extra Fragezeichen,
+     Klein-/Großschreibung und Füllwörtern). Beide Stufen müssen manuell
+     gestartet werden und haben eigene Loss-Plots und Checkpoints.
 - Trainingsdaten: Zarathustra von Project Gutenberg (mit Spiegeln und lokalem
   Fallback), inklusive bereinigter Text, Paragraph-Split und Holdout.
 - Aktivierungen pro Layer:
@@ -177,12 +178,22 @@ python3 generate_qa.py --count 1000 --seed 42
 
 Die Fragen werden aus verschiedenen Blickwinkeln an zufällige Absätze gestellt:
 zu Schlüsselbegriffen, Satzergänzungen, wörtlichen Textstellen, vorherigen und
-nächsten Sätzen sowie Absatzanfang und -ende. Die Antworten sind kurze,
-belegte Sätze aus dem Quellabsatz. Im Training sieht das Modell jedes Paar als:
+nächsten Sätzen sowie Absatzanfang und -ende. Etwa die Hälfte der Fragen ist
+absichtlich verrauscht wie echte Nutzereingaben (Tippfehler, fehlende oder
+doppelte Fragezeichen, Kleinschreibung, Füllwörter, Umlaut-Schreibweisen).
+Die Antworten sind kurze, belegte Sätze aus dem Quellabsatz. Im Training sieht
+das Modell jedes Paar als:
 
 ```text
 Frage: <Frage>
 Antwort: <Antwort>
+```
+
+Training getrennt starten:
+
+```bash
+python3 zarathustra.py --pretrain --no-server   # nur Stufe 1 (Text)
+python3 zarathustra.py --posttrain --no-server  # nur Stufe 2 (Fragen), nutzt Stufe 1
 ```
 
 Fragen stellen:
@@ -199,7 +210,8 @@ per HTTP ist es `POST /api/ask` mit `{"question": "..."}`.
 Die beiden Stufen speichern ihre Checkpoints getrennt als
 `model_stage1_best.pt` / `model_stage2_best.pt`; das aktive Modell
 (`model_best.pt` bzw. `model_last.pt`) ist am Ende Stufe 2. Die QA-Historie
-steht in `qa_training_history.json`.
+steht in `qa_training_history.json`. Die Startseite zeigt beide Loss-Plots und
+je einen eigenen Start-Button für Pre- und Post-Training.
 
 ## Voraussetzungen
 
@@ -271,9 +283,10 @@ Die Pipeline hat diese Stages:
 1. **Daten**: Download, Gutenberg-Header entfernen, Paragraphen splitten,
    Train/Val aufteilen.
 2. **Tokenizer**: Byte-Level-BPE, trainiert auf den Train-Paragraphen.
-3. **Training**: zweistufig — Stufe 1 auf dem Text, Stufe 2 auf 1000
-   Fragen/Antworten; jeweils Next-Token-Cross-Entropy, AdamW,
-   Cosine-Schedule, Early Stopping und Best-Checkpoint.
+3. **Training**: getrennt und manuell — Pre-Training auf dem Text, danach
+   optional Post-Training auf 1000 Fragen/Antworten; jeweils
+   Next-Token-Cross-Entropy, AdamW, Cosine-Schedule, Early Stopping und
+   Best-Checkpoint.
 4. **Aktivierungen**: Fensterweise Extraktion pro Layer und Space, als
    `float16`-Memmap gespeichert.
 5. **Statistik**: per-Dimension min/max/mean/std/Quantile, PCA, globale

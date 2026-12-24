@@ -1257,8 +1257,9 @@ function renderHomeStageCard(st, stageKey) {
         : (isPre ? "Noch kein Pre-Training." : "Noch kein Post-Training."),
     });
   }
-  const preReady = !!stages.pretrain_ready;
-  const ready = !!stages[isPre ? "pretrain_ready" : "posttrain_ready"];
+  const preIsRunning = running && st.training_stage === "pretrain";
+  const preReady = !!stages.pretrain_ready && !preIsRunning;
+  const ready = !!stages[isPre ? "pretrain_ready" : "posttrain_ready"] && !preIsRunning;
   const badge = $(`${prefix}Badge`);
   if (badge) {
     if (active) {

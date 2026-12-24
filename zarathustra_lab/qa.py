@@ -541,10 +541,15 @@ def build_qa_sequences(config: Any, tokenizer: Any, log=print) -> Dict[str, Any]
         enc = tokenizer.encode(format_qa_example(row["question"], row["answer"]), add_special_tokens=False).ids
         example_lengths.append(len(enc))
     over_ctx = sum(1 for n in example_lengths if n + 2 > ctx)
+    question_styles: Dict[str, int] = {}
+    for row in rows:
+        style = str(row.get("question_style", "clean"))
+        question_styles[style] = question_styles.get(style, 0) + 1
     meta = {
         "qa_path": str(qa_path),
         "qa_sha256": qa_file_sha256(qa_path),
         "n_examples": len(rows),
+        "question_styles": question_styles,
         "n_train": len(train_rows),
         "n_val": len(val_rows),
         "n_tokens_train": len(train_ids),

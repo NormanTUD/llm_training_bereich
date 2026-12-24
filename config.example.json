@@ -68,6 +68,10 @@
     "epoch_sampler": true,
     "grad_clip": 1.0,
     "patience": 5,
+    "convergence_stop": true,
+    "convergence_patience": 8,
+    "min_improvement_abs": 0.002,
+    "min_improvement_rel": 0.001,
     "num_threads": 2,
     "log_interval": 20,
     "checkpoint_selection": "best",
@@ -177,5 +181,5 @@
     "open_browser": true,
     "auth_token": ""
   },
-  "_revision": 17
+  "_revision": 18
 }

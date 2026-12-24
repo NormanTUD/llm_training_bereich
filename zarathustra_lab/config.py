@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Type, TypeVar, get_type_hints
 
 
-CONFIG_REVISION = 17
+CONFIG_REVISION = 18
 
 GUTENBERG_URLS = [
     "https://gutenberg.pglaf.org/7/2/0/7205/7205-0.txt",
@@ -94,6 +94,10 @@ class TrainConfig:
     grad_clip: float = 1.0
     epoch_sampler: bool = True
     patience: int = 5
+    convergence_stop: bool = True
+    convergence_patience: int = 8
+    min_improvement_abs: float = 0.002
+    min_improvement_rel: float = 0.001
     num_threads: int = 2
     log_interval: int = 20
     checkpoint_selection: str = "best"  # best | last
@@ -382,6 +386,10 @@ class Config:
             raise ValueError("train.checkpoint_selection muss best oder last sein.")
         if tr.autosave_interval < 1:
             raise ValueError("train.autosave_interval muss >= 1 sein.")
+        if tr.convergence_patience < 1:
+            raise ValueError("train.convergence_patience muss >= 1 sein.")
+        if tr.min_improvement_abs < 0 or tr.min_improvement_rel < 0:
+            raise ValueError("train.min_improvement_* muessen >= 0 sein.")
 
         allowed_spaces = {"residual", "attention", "mlp", "logits"}
         a.spaces = list(dict.fromkeys(a.spaces))

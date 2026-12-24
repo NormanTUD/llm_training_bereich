@@ -458,6 +458,10 @@ def train_model(
                 train_sampler.set_batch_size(batch_size)
 
     auto_steps_used = bool(getattr(cfg, "auto_steps_from_batch", False))
+    convergence_stop = bool(getattr(cfg, "convergence_stop", False)) and (
+        not resume or int(extra_steps or 0) == 0
+    )
+    auto_target_steps: Optional[int] = None
     if auto_steps_used and not resume and int(extra_steps or 0) == 0:
         if use_example_batches and train_sampler is not None:
             n_examples = max(1, len(getattr(train_sampler, "examples", [])))
@@ -468,7 +472,14 @@ def train_model(
             n_train_tokens = max(1, int(train_t.numel()))
             tokens_per_step = max(1, int(batch_size) * int(config.model.context_length))
             auto_steps = max(1, int(math.ceil(float(getattr(cfg, "target_epochs_pretrain", 40.0)) * n_train_tokens / tokens_per_step)))
-        if auto_steps < steps_total:
+        auto_target_steps = auto_steps
+        if convergence_stop:
+            _log(
+                state,
+                f"{log_label}: Konvergenzmodus — Ziel-Budget {auto_steps} Steps aus Batch/Epoch-Ziel, "
+                f"harte Obergrenze {steps_total} Steps; stoppt bei fehlender signifikanter Verbesserung.",
+            )
+        elif auto_steps < steps_total:
             _log(
                 state,
                 f"{log_label}: Auto-Steps aus Batch/Epoch-Ziel: {auto_steps} statt {steps_total} "
@@ -477,8 +488,9 @@ def train_model(
             )
             steps_total = auto_steps
     if auto_steps_used:
-        eval_every = max(1, min(int(cfg.eval_interval), max(1, steps_total // 5)))
-        warmup = min(warmup, max(1, steps_total // 10))
+        basis_steps = auto_target_steps if convergence_stop and auto_target_steps else steps_total
+        eval_every = max(1, min(int(cfg.eval_interval), max(1, basis_steps // 5)))
+        warmup = min(warmup, max(1, basis_steps // 10))
 
     adaptive_lr = bool(getattr(cfg, "adaptive_lr", False))
     lr_current = learning_rate_base
@@ -539,6 +551,11 @@ def train_model(
     last_lr = lr_current if adaptive_lr else learning_rate_base
     stopped_early = False
     stopped = False
+    converged = False
+    significant_improvements = 0
+    convergence_patience = max(1, int(getattr(cfg, "convergence_patience", 8)))
+    min_improvement_abs = float(getattr(cfg, "min_improvement_abs", 0.002))
+    min_improvement_rel = float(getattr(cfg, "min_improvement_rel", 0.001))
 
     if resume:
         try:
@@ -579,6 +596,8 @@ def train_model(
             "best_train_loss": best_train,
             "last_val_loss": last_val,
             "stopped_early": bool(stopped_early_flag),
+            "converged": bool(converged) if step_now >= steps_total else False,
+            "significant_improvements": int(significant_improvements),
             "stopped": bool(stopped_flag),
             "elapsed": elapsed_now(),
             "history": history,
@@ -692,6 +711,7 @@ def train_model(
             "last_val_loss": val_loss_now,
             "stopped": bool(stopped_flag),
             "stopped_early": bool(stopped_early_flag),
+            "converged": bool(converged) if step_now >= steps_total else False,
             "status": status_now,
             "completed": bool(status_now == "finished" and step_now >= steps_total),
             "elapsed": elapsed_now(),
@@ -923,11 +943,12 @@ def train_model(
                 },
             )
             score = val_loss if not math.isnan(val_loss) else train_avg
-            if score < best_val - 1e-6:
+            previous_best = best_val if math.isfinite(best_val) else None
+            improved_strict = score < best_val - 1e-6
+            if improved_strict:
                 best_val = score
                 best_train = train_avg
                 best_step = step
-                stale = 0
                 save_model(
                     best_path,
                     model,
@@ -941,9 +962,46 @@ def train_model(
                     except Exception as exc:  # noqa: BLE001
                         _log(state, f"Checkpoint-Callback fehlgeschlagen: {exc}")
                 _log(state, f"Checkpoint: neues bestes Modell bei step {step} (loss={score:.4f}).")
+            if previous_best is None:
+                significant = True
+                stale = 0
+            elif convergence_stop:
+                required = max(
+                    min_improvement_abs,
+                    min_improvement_rel * max(abs(previous_best), 1e-6),
+                )
+                improvement = previous_best - score
+                significant = improvement > required
+                if significant:
+                    stale = 0
+                    significant_improvements += 1
+                    _log(
+                        state,
+                        f"{log_label}: signifikante Verbesserung (Δ {improvement:.5f} > {required:.5f}).",
+                    )
+                elif improved_strict and best_val == score:
+                    # slight improvement still updates the best checkpoint above, but does not reset patience
+                    stale += 1
+                else:
+                    stale += 1
             else:
-                stale += 1
-            if cfg.patience > 0 and stale >= cfg.patience:
+                significant = improved_strict
+                if significant:
+                    stale = 0
+                    significant_improvements += 1
+                else:
+                    stale += 1
+            if convergence_stop:
+                if stale >= convergence_patience:
+                    stopped_early = True
+                    converged = True
+                    _log(
+                        state,
+                        f"{log_label}: Konvergenz-Stopp — seit {stale} Evals keine signifikante "
+                        f"Verbesserung (Schwelle abs={min_improvement_abs}, rel={min_improvement_rel}).",
+                    )
+                    break
+            elif cfg.patience > 0 and stale >= cfg.patience:
                 stopped_early = True
                 _log(state, f"{log_label}: Early Stopping nach {stale} Evals ohne Verbesserung.")
                 break

@@ -648,6 +648,10 @@ const HP_SCHEMA = [
       { path: "train.grad_clip", label: "Grad Clip", type: "float", min: 0, step: 0.1 },
       { path: "train.epoch_sampler", label: "Epoch-Sampler", type: "bool", help: "jedes Trainingsfenster pro Epoche genau einmal" },
       { path: "train.patience", label: "Patience (0=aus)", type: "int", min: 0 },
+      { path: "train.convergence_stop", label: "Konvergenz-Stopp", type: "bool", help: "trainiert bis keine signifikante Verbesserung mehr kommt" },
+      { path: "train.convergence_patience", label: "Konvergenz-Patience", type: "int", min: 1, help: "Evals ohne signifikante Verbesserung" },
+      { path: "train.min_improvement_abs", label: "Min. Verbesserung (abs)", type: "float", min: 0, step: 0.001 },
+      { path: "train.min_improvement_rel", label: "Min. Verbesserung (rel)", type: "float", min: 0, step: 0.001 },
       { path: "train.checkpoint_selection", label: "Aktives Checkpoint", type: "select", options: ["last", "best"] },
       { path: "train.autosave", label: "Autosave (weiter trainieren)", type: "bool", help: "speichert Modell, Optimizer, RNG und Loss-Kurve" },
       { path: "train.autosave_interval", label: "Autosave-Intervall", type: "int", min: 1, help: "Steps zwischen Autosaves" },
@@ -928,6 +932,9 @@ function validateDraft() {
   req(num("train.lr_min_factor") > 0 && num("train.lr_min_factor") <= 1, "train.lr_min_factor", "LR Min-Faktor muss in (0, 1] liegen.");
   req(num("train.lr_decay") > 0 && num("train.lr_decay") < 1, "train.lr_decay", "LR Decay muss in (0, 1) liegen.");
   req(num("train.lr_patience") >= 1, "train.lr_patience", "LR Stagnation-Steps muss >= 1 sein.");
+  req(num("train.convergence_patience") >= 1, "train.convergence_patience", "Konvergenz-Patience muss >= 1 sein.");
+  req(num("train.min_improvement_abs") >= 0, "train.min_improvement_abs", "Min. Verbesserung abs muss >= 0 sein.");
+  req(num("train.min_improvement_rel") >= 0, "train.min_improvement_rel", "Min. Verbesserung rel muss >= 0 sein.");
   req(num("train.val_lr_patience") >= 1, "train.val_lr_patience", "Val-LR Patience muss >= 1 sein.");
   req(num("train.val_lr_stagnation_threshold") >= 0, "train.val_lr_stagnation_threshold", "Val-Slope-Schwelle muss >= 0 sein.");
   req(num("train.lr_stagnation_threshold") >= 0, "train.lr_stagnation_threshold", "Slope-Schwelle muss >= 0 sein.");

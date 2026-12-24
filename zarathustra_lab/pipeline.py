@@ -878,6 +878,7 @@ class Runtime:
         refresh_data: bool = False,
         mode: str = "pretrain",
         resume: bool = False,
+        extra_steps: int = 0,
     ) -> bool:
         with self.lock:
             if self.is_running():
@@ -907,13 +908,17 @@ class Runtime:
             self.state.started_at = time.time()
             self.state.finished_at = None
             self.state.error = None
-            self.state.extra = {"training_stage": mode, "resumed": bool(resume)}
+            self.state.extra = {
+                "training_stage": mode,
+                "resumed": bool(resume),
+                "extra_steps": int(extra_steps or 0),
+            }
             self.state.live_history.clear()
             self.state.stage_status = {s: "pending" for s in STAGES}
             self.state.stage_progresses = {s: 0.0 for s in STAGES}
             self.pipeline_thread = threading.Thread(
                 target=self._pipeline_worker,
-                args=(retrain, refresh_data, mode, resume),
+                args=(retrain, refresh_data, mode, resume, extra_steps),
                 daemon=True,
                 name="zarathustra-pipeline",
             )
@@ -1001,6 +1006,7 @@ class Runtime:
         refresh_data: bool,
         mode: str = "pretrain",
         resume: bool = False,
+        extra_steps: int = 0,
     ) -> None:
         try:
             cfg = self.config
@@ -1115,7 +1121,11 @@ class Runtime:
                     extra_summary={"stage": 2},
                     train_loss_mask=qa_data.get("train_mask"),
                     val_loss_mask=qa_data.get("val_mask"),
+                    train_examples=qa_data.get("train_examples"),
+                    val_examples=qa_data.get("val_examples"),
+                    pad_id=int(special_ids(tokenizer).get("<pad>", 0)),
                     resume_state=resume_state,
+                    extra_steps=extra_steps,
                     stage_name="posttrain",
                     autosave_meta={
                         "model_fp": model_fp,
@@ -1139,7 +1149,7 @@ class Runtime:
                     qa_eval = evaluate_qa_metrics(
                         eval_model,
                         tokenizer,
-                        qa_data.get("val_examples", []),
+                        qa_data.get("val_rows", qa_data.get("val_examples", [])),
                         cfg,
                         self.device,
                         max_examples=100,
@@ -1240,6 +1250,7 @@ class Runtime:
                         log_label="Training Stufe 1 (Pre/Text)",
                         extra_summary={"stage": 1},
                         resume_state=resume_state,
+                        extra_steps=extra_steps,
                         stage_name="pretrain",
                         autosave_meta={
                             "model_fp": model_fp,

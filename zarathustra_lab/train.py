@@ -72,6 +72,192 @@ def evaluate_loss(
     return float(np.mean(losses)) if losses else float("nan")
 
 
+def _prepare_examples(examples: Sequence[Any], context_length: int) -> List[Tuple[List[int], List[int]]]:
+    prepared: List[Tuple[List[int], List[int]]] = []
+    max_len = int(context_length) + 1
+    for item in examples:
+        if isinstance(item, dict):
+            ids = item.get("ids", [])
+            mask = item.get("mask", [])
+        else:
+            ids, mask = item[0], item[1]
+        ids = [int(x) for x in ids]
+        mask = [int(x) for x in mask]
+        if len(ids) > max_len:
+            ids = ids[-max_len:]
+            mask = mask[-max_len:]
+        if len(ids) >= 2 and any(m > 0 for m in mask[1:]):
+            prepared.append((ids, mask))
+    return prepared
+
+
+def _collate_prepared_examples(
+    batch: Sequence[Tuple[List[int], List[int]]],
+    pad_id: int,
+    device: torch.device,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    max_len = max(len(ids) for ids, _ in batch)
+    x = torch.full((len(batch), max_len - 1), int(pad_id), dtype=torch.long)
+    y = torch.full((len(batch), max_len - 1), -100, dtype=torch.long)
+    for row, (ids, mask) in enumerate(batch):
+        length = len(ids)
+        x[row, : length - 1] = torch.as_tensor(ids[:-1], dtype=torch.long)
+        targets = torch.as_tensor(ids[1:], dtype=torch.long)
+        target_mask = torch.as_tensor(mask[1:], dtype=torch.bool)
+        y[row, : length - 1] = torch.where(
+            target_mask,
+            targets,
+            torch.full_like(targets, -100),
+        )
+    return x.to(device), y.to(device)
+
+
+class FlatWindowSampler:
+    def __init__(
+        self,
+        ids: torch.Tensor,
+        batch_size: int,
+        context_length: int,
+        device: torch.device,
+        generator: Optional[torch.Generator] = None,
+        loss_mask: Optional[torch.Tensor] = None,
+        stride: Optional[int] = None,
+    ) -> None:
+        self.ids = ids
+        self.batch_size = int(batch_size)
+        self.context_length = int(context_length)
+        self.device = device
+        self.generator = generator
+        self.loss_mask = loss_mask
+        self.max_start = int(ids.numel()) - self.context_length - 1
+        if self.max_start <= 0:
+            raise ValueError("Sequenz ist kuerzer als context_length + 1.")
+        self.stride = max(1, int(stride or self.context_length))
+        self.order: List[int] = []
+        self.pos = 0
+        self.epoch = 0
+        self._refill()
+
+    def _refill(self) -> None:
+        starts = list(range(0, self.max_start + 1, self.stride))
+        if not starts or starts[-1] != self.max_start:
+            starts.append(self.max_start)
+        if self.generator is not None:
+            perm = torch.randperm(len(starts), generator=self.generator).tolist()
+            starts = [starts[i] for i in perm]
+        else:
+            random.shuffle(starts)
+        self.order = starts
+        self.pos = 0
+        self.epoch += 1
+
+    def next_batch(self) -> Tuple[torch.Tensor, torch.Tensor]:
+        starts: List[int] = []
+        while len(starts) < self.batch_size:
+            if self.pos >= len(self.order):
+                self._refill()
+            take = min(self.batch_size - len(starts), len(self.order) - self.pos)
+            starts.extend(self.order[self.pos : self.pos + take])
+            self.pos += take
+        x = torch.stack([self.ids[s : s + self.context_length] for s in starts])
+        y = torch.stack(
+            [self.ids[s + 1 : s + 1 + self.context_length] for s in starts]
+        )
+        if self.loss_mask is not None:
+            mask_y = torch.stack(
+                [self.loss_mask[s + 1 : s + 1 + self.context_length] for s in starts]
+            )
+            y = y.masked_fill(mask_y <= 0, -100)
+        return x.to(self.device), y.to(self.device)
+
+    def state_dict(self) -> Dict[str, Any]:
+        return {"order": list(self.order), "pos": int(self.pos), "epoch": int(self.epoch)}
+
+    def load_state_dict(self, state: Dict[str, Any]) -> None:
+        if state.get("order"):
+            self.order = [int(x) for x in state["order"]]
+            self.pos = int(state.get("pos", 0))
+            self.epoch = int(state.get("epoch", 1))
+
+
+class ExampleBatchSampler:
+    def __init__(
+        self,
+        examples: Sequence[Any],
+        batch_size: int,
+        context_length: int,
+        device: torch.device,
+        pad_id: int = 0,
+        generator: Optional[torch.Generator] = None,
+    ) -> None:
+        self.examples = _prepare_examples(examples, context_length)
+        if not self.examples:
+            raise ValueError("Keine QA-Beispiele passen in den Kontext.")
+        self.batch_size = int(batch_size)
+        self.pad_id = int(pad_id)
+        self.device = device
+        self.generator = generator
+        self.order: List[int] = []
+        self.pos = 0
+        self.epoch = 0
+        self._refill()
+
+    def _refill(self) -> None:
+        indices = list(range(len(self.examples)))
+        if self.generator is not None:
+            perm = torch.randperm(len(indices), generator=self.generator).tolist()
+            indices = [indices[i] for i in perm]
+        else:
+            random.shuffle(indices)
+        self.order = indices
+        self.pos = 0
+        self.epoch += 1
+
+    def next_batch(self) -> Tuple[torch.Tensor, torch.Tensor]:
+        selected: List[int] = []
+        while len(selected) < self.batch_size:
+            if self.pos >= len(self.order):
+                self._refill()
+            take = min(self.batch_size - len(selected), len(self.order) - self.pos)
+            selected.extend(self.order[self.pos : self.pos + take])
+            self.pos += take
+        batch = [self.examples[i] for i in selected]
+        return _collate_prepared_examples(batch, self.pad_id, self.device)
+
+    def state_dict(self) -> Dict[str, Any]:
+        return {"order": list(self.order), "pos": int(self.pos), "epoch": int(self.epoch)}
+
+    def load_state_dict(self, state: Dict[str, Any]) -> None:
+        if state.get("order"):
+            self.order = [int(x) for x in state["order"]]
+            self.pos = int(state.get("pos", 0))
+            self.epoch = int(state.get("epoch", 1))
+
+
+@torch.no_grad()
+def evaluate_examples_loss(
+    model: TinyGPT,
+    examples: Sequence[Any],
+    batch_size: int,
+    context_length: int,
+    device: torch.device,
+    pad_id: int = 0,
+) -> float:
+    prepared = _prepare_examples(examples, context_length)
+    if not prepared:
+        return float("nan")
+    model.eval()
+    losses: List[float] = []
+    step = max(1, int(batch_size))
+    for start in range(0, len(prepared), step):
+        x, y = _collate_prepared_examples(prepared[start : start + step], pad_id, device)
+        _, loss = model(x, targets=y)
+        if loss is not None and torch.isfinite(loss):
+            losses.append(float(loss.detach().cpu()))
+    model.train()
+    return float(np.mean(losses)) if losses else float("nan")
+
+
 def _set_state(state: Any, **kwargs: Any) -> None:
     if state is not None and hasattr(state, "update"):
         state.update(**kwargs)
@@ -108,6 +294,10 @@ def train_model(
     autosave_meta: Optional[Dict[str, Any]] = None,
     train_loss_mask: Optional[Sequence[int] | np.ndarray] = None,
     val_loss_mask: Optional[Sequence[int] | np.ndarray] = None,
+    train_examples: Optional[Sequence[Any]] = None,
+    val_examples: Optional[Sequence[Any]] = None,
+    pad_id: int = 0,
+    extra_steps: int = 0,
 ) -> Dict[str, Any]:
     cfg = config.train
     run_dir = ensure_dir(config.data.run_dir)
@@ -117,6 +307,9 @@ def train_model(
         torch.set_num_threads(cfg.num_threads)
 
     steps_total = int(cfg.max_steps if max_steps is None else max_steps)
+    start_step_hint = int((resume_state or {}).get("step", 0))
+    if start_step_hint > 0 and int(extra_steps or 0) > 0:
+        steps_total = start_step_hint + int(extra_steps)
     learning_rate_base = float(cfg.learning_rate if learning_rate is None else learning_rate)
     auto_batch_used = batch_size is None and bool(getattr(cfg, "auto_batch_size", False))
     if batch_size is None:
@@ -143,7 +336,6 @@ def train_model(
     val_t = _ids_tensor(val_ids)
     train_mask_t = _ids_tensor(train_loss_mask) if train_loss_mask is not None else None
     val_mask_t = _ids_tensor(val_loss_mask) if val_loss_mask is not None else None
-    have_val = val_t.numel() > config.model.context_length + 2
     gen = torch.Generator().manual_seed(cfg.seed)
     resume = resume_state or {}
     start_step = int(resume.get("step", 0)) if resume else 0
@@ -161,6 +353,36 @@ def train_model(
         for group in optimizer.param_groups:
             group["lr"] = float(resume.get("lr_current", learning_rate_base))
 
+    use_example_batches = train_examples is not None
+    epoch_sampler = bool(getattr(cfg, "epoch_sampler", True))
+    train_sampler: Optional[Any] = None
+    if use_example_batches:
+        train_sampler = ExampleBatchSampler(
+            train_examples or [],
+            batch_size,
+            config.model.context_length,
+            device,
+            pad_id=pad_id,
+            generator=gen,
+        )
+        have_val = bool(val_examples and _prepare_examples(val_examples, config.model.context_length))
+    else:
+        if epoch_sampler:
+            train_sampler = FlatWindowSampler(
+                train_t,
+                batch_size,
+                config.model.context_length,
+                device,
+                generator=gen,
+                loss_mask=train_mask_t,
+            )
+        have_val = val_t.numel() > config.model.context_length + 2
+    if resume and resume.get("sampler_state") and train_sampler is not None:
+        try:
+            train_sampler.load_state_dict(resume["sampler_state"])
+        except Exception:
+            pass
+
     adaptive_lr = bool(getattr(cfg, "adaptive_lr", False))
     lr_current = learning_rate_base
     lr_min = learning_rate_base * float(getattr(cfg, "lr_min_factor", 0.05))
@@ -173,6 +395,11 @@ def train_model(
     stagnation_steps = 0
     lr_cooldown = 0
     lr_reductions = 0
+    val_ema: Optional[float] = None
+    val_slope_ema = 0.0
+    val_stagnation = 0
+    val_lr_patience = max(1, int(getattr(cfg, "val_lr_patience", 3)))
+    val_lr_threshold = float(getattr(cfg, "val_lr_stagnation_threshold", 2e-3))
     if resume:
         lr_current = float(resume.get("lr_current", learning_rate_base))
         loss_ema = resume.get("loss_ema", None)
@@ -180,6 +407,9 @@ def train_model(
         stagnation_steps = int(resume.get("stagnation_steps", 0))
         lr_cooldown = int(resume.get("lr_cooldown", 0))
         lr_reductions = int(resume.get("lr_reductions", 0))
+        val_ema = resume.get("val_ema", None)
+        val_slope_ema = float(resume.get("val_slope_ema", 0.0))
+        val_stagnation = int(resume.get("val_stagnation", 0))
 
     def lr_at(step: int) -> float:
         if warmup > 0 and step < warmup:
@@ -297,6 +527,10 @@ def train_model(
             "stagnation_steps": int(stagnation_steps),
             "lr_cooldown": int(lr_cooldown),
             "lr_reductions": int(lr_reductions),
+            "val_ema": val_ema,
+            "val_slope_ema": float(val_slope_ema),
+            "val_stagnation": int(val_stagnation),
+            "sampler_state": train_sampler.state_dict() if train_sampler is not None and hasattr(train_sampler, "state_dict") else None,
             "gen_state": gen.get_state(),
             "torch_rng_state": torch.get_rng_state(),
             "numpy_rng_state": np.random.get_state(),
@@ -362,14 +596,17 @@ def train_model(
         for group in optimizer.param_groups:
             group["lr"] = lr
 
-        x, y = get_batch(
-            train_t,
-            batch_size,
-            config.model.context_length,
-            device,
-            gen,
-            train_mask_t,
-        )
+        if train_sampler is not None:
+            x, y = train_sampler.next_batch()
+        else:
+            x, y = get_batch(
+                train_t,
+                batch_size,
+                config.model.context_length,
+                device,
+                gen,
+                train_mask_t,
+            )
         optimizer.zero_grad(set_to_none=True)
         with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_amp):
             _, loss = model(x, targets=y)
@@ -456,18 +693,56 @@ def train_model(
 
         should_eval = step % eval_every == 0 or step == steps_total
         if should_eval:
-            eval_source = val_t if have_val else train_t
-            val_loss = evaluate_loss(
-                model,
-                eval_source,
-                batch_size,
-                config.model.context_length,
-                cfg.eval_batches,
-                device,
-                gen,
-                val_mask_t,
-            )
+            if val_examples is not None:
+                val_loss = evaluate_examples_loss(
+                    model,
+                    val_examples,
+                    batch_size,
+                    config.model.context_length,
+                    device,
+                    pad_id=pad_id,
+                )
+            else:
+                eval_source = val_t if have_val else train_t
+                val_loss = evaluate_loss(
+                    model,
+                    eval_source,
+                    batch_size,
+                    config.model.context_length,
+                    cfg.eval_batches,
+                    device,
+                    gen,
+                    val_mask_t,
+                )
             last_val = val_loss
+            if adaptive_lr and have_val and math.isfinite(val_loss):
+                if val_ema is None:
+                    val_ema = val_loss
+                else:
+                    previous_val_ema = val_ema
+                    val_ema = 0.3 * val_loss + 0.7 * val_ema
+                    delta_val = val_ema - previous_val_ema
+                    val_slope_ema = 0.3 * delta_val + 0.7 * val_slope_ema
+                    rel_val = val_slope_ema / max(val_ema, 1e-6)
+                    if rel_val > -val_lr_threshold:
+                        val_stagnation += 1
+                    else:
+                        val_stagnation = max(0, val_stagnation - 1)
+                    if (
+                        val_stagnation >= val_lr_patience
+                        and lr_current > lr_min * 1.001
+                    ):
+                        new_lr = max(lr_min, lr_current * lr_decay)
+                        lr_reductions += 1
+                        _log(
+                            state,
+                            f"{log_label}: LR adaptiv reduziert auf {new_lr:.2e} "
+                            f"(Val-Loss stagniert, Slope {rel_val:.2e}).",
+                        )
+                        lr_current = new_lr
+                        val_stagnation = 0
+                        stagnation_steps = 0
+                        lr_cooldown = max(1, lr_patience // 2)
             train_avg = float(np.mean(running_loss[-eval_every :]))
             entry = {
                 "step": step,

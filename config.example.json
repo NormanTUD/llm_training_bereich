@@ -58,10 +58,13 @@
     "lr_patience": 30,
     "lr_stagnation_threshold": 0.0005,
     "lr_ema_alpha": 0.05,
+    "val_lr_patience": 3,
+    "val_lr_stagnation_threshold": 0.002,
     "weight_decay": 0.03,
     "warmup_steps": 100,
+    "epoch_sampler": true,
     "grad_clip": 1.0,
-    "patience": 0,
+    "patience": 5,
     "num_threads": 2,
     "log_interval": 20,
     "checkpoint_selection": "best",
@@ -166,5 +169,5 @@
     "port": 8765,
     "open_browser": true
   },
-  "_revision": 13
+  "_revision": 14
 }

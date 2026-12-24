@@ -16,9 +16,16 @@ einfach mit `python3` ausführen kannst.
 - **Zweistufiges, getrennt gestartetes Training:**
   1. **Pre-Training** lernt auf dem Zarathustra-Text selbst (Next-Token).
   2. **Post-Training** trainiert separat auf 1000 Fragen & Antworten aus
-     zufälligen Absätzen (inkl. Tippfehler, fehlender/extra Fragezeichen,
-     Klein-/Großschreibung und Füllwörtern). Beide Stufen müssen manuell
-     gestartet werden und haben eigene Loss-Plots und Checkpoints.
+     zufälligen Absätzen (inkl. Tippfehler/Noise). Der Loss zählt nur auf den
+     Antwort-Tokens (Answer-Only-Masking, Frage-Tokens werden ignoriert).
+     Beide Stufen müssen manuell gestartet werden und haben eigene Loss-Plots,
+     Checkpoints, Autosaves und Run-Historie.
+- **Geführter Workflow auf der Startseite:** 1 Daten → 2 Pre-Training →
+  3 Post-Training → 4 Analyse auf allen Daten → 5 Fragen, mit klaren Status-
+  Badges und passenden Buttons je Schritt.
+- **Run-Historie & Vergleich:** jeder Pre-/Post-/Analyse-Lauf wird mit Loss,
+  Perplexity, Dauer, Batch, Parametern sowie QA-Token-Accuracy, Exact-Match und
+  QA-Perplexity protokolliert; im Training-Tab lassen sich zwei Runs vergleichen.
 - Trainingsdaten: Zarathustra von Project Gutenberg (mit Spiegeln und lokalem
   Fallback), inklusive bereinigter Text, Paragraph-Split und Holdout.
 - Aktivierungen pro Layer:

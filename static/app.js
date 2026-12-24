@@ -589,9 +589,12 @@ const HP_SCHEMA = [
       { path: "train.lr_patience", label: "LR Stagnation-Steps", type: "int", min: 1 },
       { path: "train.lr_stagnation_threshold", label: "Slope-Schwelle (rel.)", type: "float", min: 0.000001, step: 0.0001 },
       { path: "train.lr_ema_alpha", label: "Slope-EMA Alpha", type: "float", min: 0.001, max: 1, step: 0.01 },
+      { path: "train.val_lr_patience", label: "Val-LR Patience", type: "int", min: 1, help: "Eval-Runden mit stagnierendem Val-Loss bis LR sinkt" },
+      { path: "train.val_lr_stagnation_threshold", label: "Val-Slope-Schwelle", type: "float", min: 0.000001, step: 0.0001 },
       { path: "train.weight_decay", label: "Weight Decay", type: "float", min: 0, step: 0.001 },
       { path: "train.warmup_steps", label: "Warmup", type: "int", min: 0 },
       { path: "train.grad_clip", label: "Grad Clip", type: "float", min: 0, step: 0.1 },
+      { path: "train.epoch_sampler", label: "Epoch-Sampler", type: "bool", help: "jedes Trainingsfenster pro Epoche genau einmal" },
       { path: "train.patience", label: "Patience (0=aus)", type: "int", min: 0 },
       { path: "train.checkpoint_selection", label: "Aktives Checkpoint", type: "select", options: ["last", "best"] },
       { path: "train.autosave", label: "Autosave (weiter trainieren)", type: "bool", help: "speichert Modell, Optimizer, RNG und Loss-Kurve" },
@@ -867,6 +870,8 @@ function validateDraft() {
   req(num("train.lr_min_factor") > 0 && num("train.lr_min_factor") <= 1, "train.lr_min_factor", "LR Min-Faktor muss in (0, 1] liegen.");
   req(num("train.lr_decay") > 0 && num("train.lr_decay") < 1, "train.lr_decay", "LR Decay muss in (0, 1) liegen.");
   req(num("train.lr_patience") >= 1, "train.lr_patience", "LR Stagnation-Steps muss >= 1 sein.");
+  req(num("train.val_lr_patience") >= 1, "train.val_lr_patience", "Val-LR Patience muss >= 1 sein.");
+  req(num("train.val_lr_stagnation_threshold") >= 0, "train.val_lr_stagnation_threshold", "Val-Slope-Schwelle muss >= 0 sein.");
   req(num("train.lr_stagnation_threshold") >= 0, "train.lr_stagnation_threshold", "Slope-Schwelle muss >= 0 sein.");
   req(num("train.lr_ema_alpha") > 0 && num("train.lr_ema_alpha") <= 1, "train.lr_ema_alpha", "Slope-EMA Alpha muss in (0, 1] sein.");
   req(num("train.autosave_interval") >= 1, "train.autosave_interval", "Autosave-Intervall muss >= 1 sein.");

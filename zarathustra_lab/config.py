@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Type, TypeVar, get_type_hints
 
 
-CONFIG_REVISION = 13
+CONFIG_REVISION = 14
 
 GUTENBERG_URLS = [
     "https://gutenberg.pglaf.org/7/2/0/7205/7205-0.txt",
@@ -81,10 +81,13 @@ class TrainConfig:
     lr_patience: int = 30
     lr_stagnation_threshold: float = 5e-4
     lr_ema_alpha: float = 0.05
+    val_lr_patience: int = 3
+    val_lr_stagnation_threshold: float = 2e-3
     weight_decay: float = 3e-2
     warmup_steps: int = 100
     grad_clip: float = 1.0
-    patience: int = 0
+    epoch_sampler: bool = True
+    patience: int = 5
     num_threads: int = 2
     log_interval: int = 20
     checkpoint_selection: str = "best"  # best | last
@@ -343,6 +346,10 @@ class Config:
             raise ValueError("train.lr_stagnation_threshold muss >= 0 sein.")
         if not (0.0 < tr.lr_ema_alpha <= 1.0):
             raise ValueError("train.lr_ema_alpha muss in (0, 1] liegen.")
+        if tr.val_lr_patience < 1:
+            raise ValueError("train.val_lr_patience muss >= 1 sein.")
+        if tr.val_lr_stagnation_threshold < 0:
+            raise ValueError("train.val_lr_stagnation_threshold muss >= 0 sein.")
         if tr.qa_learning_rate <= 0:
             raise ValueError("train.qa_learning_rate muss > 0 sein.")
         if not (0.0 <= tr.qa_val_fraction < 1.0):
@@ -516,8 +523,10 @@ class Config:
                     k: v
                     for k, v in dataclasses.asdict(self.train).items()
                     if k not in {
-                        "quick", "num_threads",
-                        "qa_enabled", "qa_max_steps", "qa_learning_rate", "qa_val_fraction",
+                        "quick", "num_threads", "autosave", "autosave_interval",
+                        "max_steps", "patience", "eval_interval", "eval_batches",
+                        "log_interval", "qa_enabled", "qa_max_steps",
+                        "qa_learning_rate", "qa_val_fraction",
                     }
                 },
             }

@@ -462,8 +462,6 @@ def qa_fingerprint(config: Any) -> str:
         "enabled": bool(config.train.qa_enabled),
         "sha256": qa_file_sha256(path),
         "qa_val_fraction": float(config.train.qa_val_fraction),
-        "qa_max_steps": int(config.train.qa_max_steps),
-        "qa_learning_rate": float(config.train.qa_learning_rate),
         "seed": int(config.train.seed),
     }
     blob = json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
@@ -508,7 +506,10 @@ def evaluate_qa_metrics(
 
     rows = list(examples)[: max(1, int(max_examples))]
     if not rows:
-        return {"n": 0, "token_accuracy": None, "exact_match": None, "loss": None, "perplexity": None}
+        return {
+            "n": 0, "token_accuracy": None, "exact_match": None,
+            "loss": None, "perplexity": None, "by_kind": {}, "by_style": {},
+        }
     ids_map = {name: int(tokenizer.token_to_id(name)) for name in ("<bos>", "<eos>")}
     bos, eos = ids_map["<bos>"], ids_map["<eos>"]
     ctx = int(config.model.context_length)
@@ -517,6 +518,19 @@ def evaluate_qa_metrics(
     correct_tokens = 0
     exact = 0
     losses: List[float] = []
+    buckets: Dict[str, Dict[str, Dict[str, float]]] = {"by_kind": {}, "by_style": {}}
+
+    def acc_bucket(group: str, key: str, tokens: int, correct: int, hit: int, loss: float) -> None:
+        bucket = buckets[group].setdefault(
+            key,
+            {"n": 0, "answer_tokens": 0, "correct_tokens": 0, "exact_matches": 0, "loss_sum": 0.0},
+        )
+        bucket["n"] += 1
+        bucket["answer_tokens"] += tokens
+        bucket["correct_tokens"] += correct
+        bucket["exact_matches"] += hit
+        bucket["loss_sum"] += loss
+
     for row in rows:
         prompt_ids = [bos] + [
             int(i) for i in tokenizer.encode(format_qa_prompt(row["question"]), add_special_tokens=False).ids
@@ -540,12 +554,32 @@ def evaluate_qa_metrics(
         targets = y[0, answer_start:]
         probs = torch.softmax(ans_logits, dim=-1)
         nll = -torch.log(probs.gather(1, targets.unsqueeze(1)).clamp_min(1e-9)).mean()
-        losses.append(float(nll.detach().cpu()))
+        row_loss = float(nll.detach().cpu())
+        losses.append(row_loss)
         preds = ans_logits.argmax(dim=-1)
-        total_tokens += int(targets.numel())
-        correct_tokens += int((preds == targets).sum().item())
-        if bool((preds == targets).all().item()):
-            exact += 1
+        tok_count = int(targets.numel())
+        corr = int((preds == targets).sum().item())
+        hit = int(bool((preds == targets).all().item()))
+        total_tokens += tok_count
+        correct_tokens += corr
+        exact += hit
+        acc_bucket("by_kind", str(row.get("kind", "unknown")), tok_count, corr, hit, row_loss)
+        acc_bucket("by_style", str(row.get("question_style", "clean")), tok_count, corr, hit, row_loss)
+
+    def finalize(group: Dict[str, Dict[str, float]]) -> Dict[str, Dict[str, Any]]:
+        out: Dict[str, Dict[str, Any]] = {}
+        for key, b in group.items():
+            mean_loss = (b["loss_sum"] / b["n"]) if b["n"] else None
+            out[key] = {
+                "n": int(b["n"]),
+                "answer_tokens": int(b["answer_tokens"]),
+                "token_accuracy": (b["correct_tokens"] / b["answer_tokens"]) if b["answer_tokens"] else None,
+                "exact_match": (b["exact_matches"] / b["n"]) if b["n"] else None,
+                "loss": mean_loss,
+                "perplexity": float(np.exp(mean_loss)) if mean_loss is not None else None,
+            }
+        return out
+
     mean_loss = float(np.mean(losses)) if losses else None
     return {
         "n": len(rows),
@@ -554,8 +588,9 @@ def evaluate_qa_metrics(
         "exact_match": (exact / len(rows)) if rows else None,
         "loss": mean_loss,
         "perplexity": float(np.exp(mean_loss)) if mean_loss is not None else None,
+        "by_kind": finalize(buckets["by_kind"]),
+        "by_style": finalize(buckets["by_style"]),
     }
-
 
 def format_qa_example(question: str, answer: str) -> str:
     return f"{FRAGE_PREFIX}{clean_text(question)}{QA_SEPARATOR}{ANTWORT_PREFIX} {clean_text(answer)}"
@@ -585,24 +620,26 @@ def build_qa_sequences(config: Any, tokenizer: Any, log=print) -> Dict[str, Any]
     train_rows = [rows[i] for i in range(len(rows)) if i not in val_idx]
     val_rows = [rows[i] for i in range(len(rows)) if i in val_idx]
 
-    def encode_rows(items: Sequence[Dict[str, Any]]) -> Tuple[List[int], List[int]]:
-        out: List[int] = [bos]
-        mask: List[int] = [0]
-        for row in items:
-            prompt = format_qa_prompt(row["question"])
-            answer = " " + clean_text(row["answer"])
-            prompt_ids = [int(i) for i in tokenizer.encode(prompt, add_special_tokens=False).ids]
-            answer_ids = [int(i) for i in tokenizer.encode(answer, add_special_tokens=False).ids]
-            out.extend(prompt_ids)
-            mask.extend([0] * len(prompt_ids))
-            out.extend(answer_ids)
-            mask.extend([1] * len(answer_ids))
-            out.append(eos)
-            mask.append(1)
-        return out, mask
+    def encode_example(row: Dict[str, Any]) -> Dict[str, Any]:
+        prompt = format_qa_prompt(row["question"])
+        answer = " " + clean_text(row["answer"])
+        prompt_ids = [int(i) for i in tokenizer.encode(prompt, add_special_tokens=False).ids]
+        answer_ids = [int(i) for i in tokenizer.encode(answer, add_special_tokens=False).ids]
+        ids = [bos] + prompt_ids + answer_ids + [eos]
+        mask = [0] + [0] * len(prompt_ids) + [1] * len(answer_ids) + [1]
+        return {"ids": ids, "mask": mask}
 
-    train_ids, train_mask = encode_rows(train_rows)
-    val_ids, val_mask = encode_rows(val_rows)
+    def encode_rows(items: Sequence[Dict[str, Any]]) -> Tuple[List[int], List[int], List[Dict[str, Any]]]:
+        examples = [encode_example(row) for row in items]
+        out: List[int] = []
+        mask: List[int] = []
+        for ex in examples:
+            out.extend(ex["ids"])
+            mask.extend(ex["mask"])
+        return out, mask, examples
+
+    train_ids, train_mask, train_encoded = encode_rows(train_rows)
+    val_ids, val_mask, val_encoded = encode_rows(val_rows)
     np.save(run_dir / "qa_train_ids.npy", np.asarray(train_ids, dtype=np.int32))
     np.save(run_dir / "qa_val_ids.npy", np.asarray(val_ids, dtype=np.int32))
     np.save(run_dir / "qa_train_mask.npy", np.asarray(train_mask, dtype=np.int8))
@@ -656,6 +693,8 @@ def build_qa_sequences(config: Any, tokenizer: Any, log=print) -> Dict[str, Any]
         "val_mask": np.asarray(val_mask, dtype=np.int8),
         "meta": meta,
         "examples": rows,
-        "train_examples": train_rows,
-        "val_examples": val_rows,
+        "train_examples": train_encoded,
+        "val_examples": val_encoded,
+        "train_rows": train_rows,
+        "val_rows": val_rows,
     }

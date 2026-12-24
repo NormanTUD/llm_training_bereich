@@ -86,6 +86,7 @@ const S = {
   qaData: null,
   autosaveInfo: null,
   autosavePrompted: false,
+  gpuSmiLoading: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -1471,7 +1472,8 @@ function renderStatus(st) {
     ["Korpus", ds.words ? `${ds.words.toLocaleString("de-DE")} Wörter · ${ds.n_paragraphs} Paragraphen` : "–"],
     ["Fehler", st.error ? "ja (siehe Log)" : "nein"],
   ];
-  $("statusDetails").innerHTML = kv.map(([k, v]) => `
+  const visibleKv = kv.filter(([k]) => k !== "GPU" || Boolean(st.gpu?.available));
+  $("statusDetails").innerHTML = visibleKv.map(([k, v]) => `
     <div class="k">${escapeHtml(k)}</div>
     <div class="v">${escapeHtml(String(v ?? "–"))}</div>
   `).join("");
@@ -4491,6 +4493,69 @@ function hideAutosaveModal() {
   if (m) m.classList.add("hidden");
 }
 
+async function refreshGpuSmi() {
+  if (S.gpuSmiLoading) return;
+  S.gpuSmiLoading = true;
+  try {
+    const res = await api("/api/gpu");
+    const card = $("gpuSmiCard");
+    const badge = $("gpuSmiBadge");
+    const hint = $("gpuSmiHint");
+    const table = $("gpuSmiTable");
+    const raw = $("gpuSmiRaw");
+    if (!res.available || !res.gpus?.length) {
+      if (card) card.classList.add("hidden");
+      return;
+    }
+    if (card) card.classList.remove("hidden");
+    if (badge) {
+      badge.textContent = res.available ? `${res.gpus.length} GPU` : "keine GPU";
+      badge.className = "badge " + (res.available ? "ok" : "muted");
+    }
+    if (hint) {
+      const ts = res.updated_at ? new Date(res.updated_at * 1000).toLocaleTimeString("de-DE") : "–";
+      hint.textContent = `${res.source || "nvidia-smi"} · aktualisiert ${ts}${res.error ? " · " + res.error : ""}`;
+    }
+    if (table) {
+      if (!res.available || !res.gpus?.length) {
+        table.innerHTML = `<tbody><tr><td class="hint">Keine NVIDIA-GPU / nvidia-smi nicht verfügbar. CPU-Fallback bleibt aktiv.</td></tr></tbody>`;
+      } else {
+        const rows = res.gpus.map((g) => {
+          const used = Number(g.memory_used_mb) || 0;
+          const total = Number(g.memory_total_mb) || 0;
+          const pct = total > 0 ? 100 * used / total : 0;
+          const util = g.utilization_gpu != null ? `${fmtNum(g.utilization_gpu, 0)} %` : "–";
+          const memutil = g.utilization_memory != null ? `${fmtNum(g.utilization_memory, 0)} %` : "–";
+          const temp = g.temperature_c != null ? `${fmtNum(g.temperature_c, 0)} °C` : "–";
+          const power = g.power_draw_w != null
+            ? `${fmtNum(g.power_draw_w, 1)} W${g.power_limit_w != null ? " / " + fmtNum(g.power_limit_w, 0) + " W" : ""}`
+            : "–";
+          const fan = g.fan_percent != null ? `${fmtNum(g.fan_percent, 0)} %` : "–";
+          return `<tr>
+            <td class="num">${escapeHtml(String(g.index))}</td>
+            <td>${escapeHtml(g.name || "GPU")}</td>
+            <td class="num">${escapeHtml(util)}</td>
+            <td class="num">${escapeHtml(memutil)}</td>
+            <td class="num">${used.toFixed(0)} / ${total.toFixed(0)} MB (${pct.toFixed(0)} %)</td>
+            <td class="num">${escapeHtml(temp)}</td>
+            <td class="num">${escapeHtml(power)}</td>
+            <td class="num">${escapeHtml(fan)}</td>
+          </tr>`;
+        }).join("");
+        table.innerHTML = `
+          <thead><tr><th>#</th><th>Name</th><th>GPU-Auslastung</th><th>Speicher-Auslastung</th><th>VRAM</th><th>Temp</th><th>Power</th><th>Fan</th></tr></thead>
+          <tbody>${rows}</tbody>`;
+      }
+    }
+    if (raw) raw.textContent = res.available ? (res.raw || "–") : (res.error || "nvidia-smi nicht verfügbar");
+  } catch (err) {
+    if ($("gpuSmiBadge")) $("gpuSmiBadge").textContent = "offline";
+    if ($("gpuSmiHint")) $("gpuSmiHint").textContent = String(err.message || err);
+  } finally {
+    S.gpuSmiLoading = false;
+  }
+}
+
 async function loadAutosavePrompt() {
   if (S.autosavePrompted) return;
   try {
@@ -5294,6 +5359,8 @@ document.addEventListener("DOMContentLoaded", () => {
   loadConfigEditor();
   loadQaInfo();
   loadAutosavePrompt();
+  refreshGpuSmi();
   pollStatus();
   setInterval(pollStatus, 1200);
+  setInterval(refreshGpuSmi, 2000);
 });

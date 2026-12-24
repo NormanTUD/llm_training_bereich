@@ -160,6 +160,20 @@
       </div>
     </div>
 
+    <div class="card hidden" id="gpuSmiCard">
+      <div class="card-head">
+        <h2>GPU · nvidia-smi</h2>
+        <div class="row gap">
+          <span class="badge muted" id="gpuSmiBadge">–</span>
+          <span class="hint" id="gpuSmiHint"></span>
+        </div>
+      </div>
+      <div class="table-wrap" style="max-height:220px">
+        <table id="gpuSmiTable" class="data-table"></table>
+      </div>
+      <pre id="gpuSmiRaw" class="log" style="max-height:120px; margin-top:10px"></pre>
+    </div>
+
     <div class="card">
       <div class="card-head">
         <h2>Frage an das Modell</h2>

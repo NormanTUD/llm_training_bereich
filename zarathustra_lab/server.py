@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import shutil
 import socket
+import subprocess
 import threading
 import time
 import traceback
@@ -17,7 +19,7 @@ from .clustering import cluster_sweep
 from .pipeline import Runtime
 from .qa import read_qa_jsonl
 from .tokenizer import decode_token_displays, load_token_data
-from .utils import jsonable, read_json
+from .utils import jsonable, read_gpu_memory, read_json
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -115,6 +117,9 @@ class AppHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/autosave":
                 self._send_json(self.runtime.autosave_info())
+                return
+            if path == "/api/gpu":
+                self._send_json(self._gpu_payload())
                 return
             if path == "/api/qa":
                 qa_path = Path(self.runtime.config.data.qa_path)
@@ -428,6 +433,77 @@ class AppHandler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     # ------------------------------------------------------------- payloads
+    def _gpu_payload(self) -> Dict[str, Any]:
+        info: Dict[str, Any] = {
+            "available": False,
+            "source": "nvidia-smi",
+            "gpus": [],
+            "error": None,
+            "updated_at": time.time(),
+            "fallback": read_gpu_memory(),
+        }
+        exe = shutil.which("nvidia-smi")
+        if not exe:
+            info["error"] = "nvidia-smi nicht gefunden"
+            return info
+        fields = [
+            "index", "name", "utilization.gpu", "utilization.memory",
+            "memory.used", "memory.total", "temperature.gpu",
+            "power.draw", "power.limit", "fan.speed",
+        ]
+        cmd = [
+            exe,
+            "--query-gpu=" + ",".join(fields),
+            "--format=csv,noheader,nounits",
+        ]
+        try:
+            proc = subprocess.run(
+                cmd, capture_output=True, text=True, timeout=3, check=False
+            )
+        except Exception as exc:  # noqa: BLE001
+            info["error"] = f"nvidia-smi Fehler: {exc}"
+            return info
+        if proc.returncode != 0:
+            info["error"] = (proc.stderr or proc.stdout or "nvidia-smi fehlgeschlagen").strip()
+            return info
+        raw_lines = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+        info["raw"] = "\n".join(raw_lines)
+        if not raw_lines:
+            info["error"] = "nvidia-smi lieferte keine Daten"
+            return info
+
+        def _num(value: str) -> Optional[float]:
+            value = value.strip()
+            if value in {"", "[N/A]", "N/A", "[Not Supported]"}:
+                return None
+            try:
+                return float(value)
+            except ValueError:
+                return None
+
+        gpus = []
+        for line in raw_lines:
+            parts = [part.strip() for part in line.split(",")]
+            if len(parts) < len(fields):
+                continue
+            gpus.append(
+                {
+                    "index": int(_num(parts[0]) or 0),
+                    "name": parts[1],
+                    "utilization_gpu": _num(parts[2]),
+                    "utilization_memory": _num(parts[3]),
+                    "memory_used_mb": _num(parts[4]),
+                    "memory_total_mb": _num(parts[5]),
+                    "temperature_c": _num(parts[6]),
+                    "power_draw_w": _num(parts[7]),
+                    "power_limit_w": _num(parts[8]),
+                    "fan_percent": _num(parts[9]),
+                }
+            )
+        info["gpus"] = gpus
+        info["available"] = bool(gpus)
+        return info
+
     def _dataset_payload(self) -> Dict[str, Any]:
         run_dir = self.runtime.run_dir
         dataset = read_json(run_dir / "dataset.json", default={})

@@ -854,7 +854,12 @@ class Runtime:
         ]
         return all(p.exists() for p in required)
 
-    def start_pipeline(self, retrain: bool = False, refresh_data: bool = False) -> bool:
+    def start_pipeline(
+        self,
+        retrain: bool = False,
+        refresh_data: bool = False,
+        mode: str = "pretrain",
+    ) -> bool:
         with self.lock:
             if self.is_running():
                 return False
@@ -881,13 +886,13 @@ class Runtime:
             self.state.started_at = time.time()
             self.state.finished_at = None
             self.state.error = None
-            self.state.extra = {}
+            self.state.extra = {"training_stage": mode}
             self.state.live_history.clear()
             self.state.stage_status = {s: "pending" for s in STAGES}
             self.state.stage_progresses = {s: 0.0 for s in STAGES}
             self.pipeline_thread = threading.Thread(
                 target=self._pipeline_worker,
-                args=(retrain, refresh_data),
+                args=(retrain, refresh_data, mode),
                 daemon=True,
                 name="zarathustra-pipeline",
             )
@@ -926,7 +931,9 @@ class Runtime:
         self.state.error = None
         self.state.finished_at = time.time()
 
-    def _pipeline_worker(self, retrain: bool, refresh_data: bool) -> None:
+    def _pipeline_worker(
+        self, retrain: bool, refresh_data: bool, mode: str = "pretrain"
+    ) -> None:
         try:
             cfg = self.config
             ensure_dir(self.run_dir)
@@ -956,95 +963,175 @@ class Runtime:
             )
             self.token_data = token_data
 
-            if cfg.train.qa_enabled:
-                ensure_qa_dataset(cfg, dataset["paragraphs"], log=self.state.log)
-            qa_fp = qa_fingerprint(cfg)
-
             model_fp = cfg.model_fingerprint()
             model_meta = read_json(self.run_dir / "model_meta.json", default={})
-            need_train = (
-                retrain
-                or not model_meta
-                or model_meta.get("fingerprint") != model_fp
-                or not (self.run_dir / "model_best.pt").exists()
-                or (cfg.train.qa_enabled and model_meta.get("qa_fingerprint") != qa_fp)
-            )
-            if need_train:
-                self.state.set_stage("training", "Stufe 1: Training auf dem Text ...", 0.0)
-                self.state.log("Training Stufe 1: trainiere auf dem Zarathustra-Text selbst ...")
-                set_seed(cfg.train.seed)
-                model = build_model(cfg.model, tokenizer.get_vocab_size())
-                stage1_summary = train_model(
+
+            if mode == "posttrain":
+                if not cfg.train.qa_enabled:
+                    raise RuntimeError(
+                        "Post-Training ist deaktiviert (train.qa_enabled = false)."
+                    )
+                stage1_best = self.run_dir / "model_stage1_best.pt"
+                stage1_last = self.run_dir / "model_stage1_last.pt"
+                if not stage1_best.exists() and not stage1_last.exists():
+                    if (
+                        (self.run_dir / "model_best.pt").exists()
+                        and model_meta.get("fingerprint") == model_fp
+                    ):
+                        shutil.copy2(self.run_dir / "model_best.pt", stage1_best)
+                        if (self.run_dir / "model_last.pt").exists():
+                            shutil.copy2(self.run_dir / "model_last.pt", stage1_last)
+                    else:
+                        raise RuntimeError(
+                            "Post-Training braucht zuerst ein abgeschlossenes Pre-Training "
+                            "(Stufe 1 auf dem Text). Bitte zuerst „Pre-Training“ starten."
+                        )
+                if not model_meta or model_meta.get("fingerprint") != model_fp:
+                    raise RuntimeError(
+                        "Das Pre-Training passt nicht zur aktuellen Modell-/Trainings-Config. "
+                        "Bitte zuerst Pre-Training neu starten."
+                    )
+                ensure_qa_dataset(cfg, dataset["paragraphs"], log=self.state.log)
+                qa_fp = qa_fingerprint(cfg)
+                self.state.extra["training_stage"] = "posttrain"
+                self.state.set_stage(
+                    "training", "Stufe 2: Post-Training auf Fragen und Antworten ...", 0.0
+                )
+                self.state.log(
+                    "Post-Training Stufe 2: trainiere auf menschlichen Fragen und Antworten ..."
+                )
+                qa_data = build_qa_sequences(cfg, tokenizer, log=self.state.log)
+                if cfg.train.checkpoint_selection == "last" and stage1_last.exists():
+                    stage1_path = stage1_last
+                else:
+                    stage1_path = stage1_best if stage1_best.exists() else stage1_last
+                model, _ = load_model(stage1_path, device=self.device)
+                model.set_mlp_mode(cfg.activations.mlp_mode)
+                qa_steps = int(cfg.train.qa_max_steps)
+                qa_summary = train_model(
                     cfg,
                     model,
-                    token_data["train_ids"],
-                    token_data["val_ids"],
+                    qa_data["train_ids"],
+                    qa_data["val_ids"],
                     self.device,
                     state=self.state,
                     on_checkpoint=self._on_checkpoint,
                     stop_event=self.stop_event,
-                    log_label="Training Stufe 1 (Text)",
-                    extra_summary={"stage": 1},
+                    max_steps=qa_steps,
+                    learning_rate=cfg.train.qa_learning_rate,
+                    batch_size=cfg.train.batch_size,
+                    warmup_steps=min(cfg.train.warmup_steps, max(1, qa_steps // 10)),
+                    eval_interval=min(cfg.train.eval_interval, max(1, qa_steps // 5)),
+                    summary_name="qa_training_history.json",
+                    log_label="Training Stufe 2 (Post/Q&A)",
+                    extra_summary={"stage": 2},
                 )
                 for src_name, dst_name in (
-                    ("model_best.pt", "model_stage1_best.pt"),
-                    ("model_last.pt", "model_stage1_last.pt"),
+                    ("model_best.pt", "model_stage2_best.pt"),
+                    ("model_last.pt", "model_stage2_last.pt"),
                 ):
                     src = self.run_dir / src_name
                     if src.exists():
                         shutil.copy2(src, self.run_dir / dst_name)
-
-                qa_summary = None
-                qa_data = None
-                if cfg.train.qa_enabled and not self.stop_event.is_set():
+                meta = dict(model_meta)
+                meta.update(
+                    {
+                        "fingerprint": model_fp,
+                        "qa_fingerprint": qa_fp,
+                        "stage1_ready": True,
+                        "stage2_ready": not self.stop_event.is_set(),
+                        "model_config": cfg.model.__dict__,
+                        "vocab_size": tokenizer.get_vocab_size(),
+                        "qa_training": qa_summary,
+                        "qa": qa_data["meta"],
+                    }
+                )
+                write_json(self.run_dir / "model_meta.json", meta)
+            else:
+                need_train = (
+                    retrain
+                    or not model_meta
+                    or model_meta.get("fingerprint") != model_fp
+                    or not (self.run_dir / "model_best.pt").exists()
+                )
+                if need_train:
+                    self.state.extra["training_stage"] = "pretrain"
                     self.state.set_stage(
-                        "training", "Stufe 2: Training auf Fragen und Antworten ...", 0.0
+                        "training", "Stufe 1: Pre-Training auf dem Text ...", 0.0
                     )
                     self.state.log(
-                        "Training Stufe 2: trainiere auf menschlichen Fragen und Antworten ..."
+                        "Pre-Training Stufe 1: trainiere auf dem Zarathustra-Text selbst ..."
                     )
-                    qa_data = build_qa_sequences(cfg, tokenizer, log=self.state.log)
-                    qa_steps = int(cfg.train.qa_max_steps)
-                    qa_summary = train_model(
+                    set_seed(cfg.train.seed)
+                    model = build_model(cfg.model, tokenizer.get_vocab_size())
+                    stage1_summary = train_model(
                         cfg,
                         model,
-                        qa_data["train_ids"],
-                        qa_data["val_ids"],
+                        token_data["train_ids"],
+                        token_data["val_ids"],
                         self.device,
                         state=self.state,
                         on_checkpoint=self._on_checkpoint,
                         stop_event=self.stop_event,
-                        max_steps=qa_steps,
-                        learning_rate=cfg.train.qa_learning_rate,
-                        batch_size=cfg.train.batch_size,
-                        warmup_steps=min(cfg.train.warmup_steps, max(1, qa_steps // 10)),
-                        eval_interval=min(cfg.train.eval_interval, max(1, qa_steps // 5)),
-                        summary_name="qa_training_history.json",
-                        log_label="Training Stufe 2 (Q&A)",
-                        extra_summary={"stage": 2},
+                        log_label="Training Stufe 1 (Pre/Text)",
+                        extra_summary={"stage": 1},
                     )
                     for src_name, dst_name in (
-                        ("model_best.pt", "model_stage2_best.pt"),
-                        ("model_last.pt", "model_stage2_last.pt"),
+                        ("model_best.pt", "model_stage1_best.pt"),
+                        ("model_last.pt", "model_stage1_last.pt"),
                     ):
                         src = self.run_dir / src_name
                         if src.exists():
                             shutil.copy2(src, self.run_dir / dst_name)
-                write_json(
-                    self.run_dir / "model_meta.json",
-                    {
-                        "fingerprint": model_fp,
-                        "qa_fingerprint": qa_fp,
-                        "model_config": cfg.model.__dict__,
-                        "vocab_size": tokenizer.get_vocab_size(),
-                        "training": stage1_summary,
-                        "qa_training": qa_summary,
-                        "qa": qa_data["meta"] if qa_data is not None else None,
-                    },
-                )
-            else:
-                self.state.log("Training: vorhandener Checkpoint passt zur Config.")
-                self.state.update(stage="training", stage_progress=1.0, message="Checkpoint geladen")
+                    # A new pre-training invalidates any previous post-training.
+                    for stale_name in (
+                        "model_stage2_best.pt",
+                        "model_stage2_last.pt",
+                        "qa_training_history.json",
+                    ):
+                        try:
+                            (self.run_dir / stale_name).unlink()
+                        except FileNotFoundError:
+                            pass
+                    write_json(
+                        self.run_dir / "model_meta.json",
+                        {
+                            "fingerprint": model_fp,
+                            "qa_fingerprint": None,
+                            "stage1_ready": not self.stop_event.is_set(),
+                            "stage2_ready": False,
+                            "model_config": cfg.model.__dict__,
+                            "vocab_size": tokenizer.get_vocab_size(),
+                            "training": stage1_summary,
+                            "qa_training": None,
+                            "qa": None,
+                        },
+                    )
+                else:
+                    self.state.log(
+                        "Pre-Training: vorhandener Checkpoint passt zur Config."
+                    )
+                    self.state.update(
+                        stage="training",
+                        stage_progress=1.0,
+                        message="Pre-Training Checkpoint geladen",
+                    )
+                    if (
+                        not (self.run_dir / "model_stage1_best.pt").exists()
+                        and (self.run_dir / "model_best.pt").exists()
+                    ):
+                        shutil.copy2(
+                            self.run_dir / "model_best.pt",
+                            self.run_dir / "model_stage1_best.pt",
+                        )
+                    if (
+                        not (self.run_dir / "model_stage1_last.pt").exists()
+                        and (self.run_dir / "model_last.pt").exists()
+                    ):
+                        shutil.copy2(
+                            self.run_dir / "model_last.pt",
+                            self.run_dir / "model_stage1_last.pt",
+                        )
 
             model, payload = load_best_model(cfg, self.device)
             model.set_mlp_mode(cfg.activations.mlp_mode)
@@ -1608,16 +1695,20 @@ class Runtime:
                 self.state.log("Config gespeichert (ohne Lauf).")
                 return {"action": "save", "started": False}
 
-            if action in {"train", "retrain", "refresh"}:
+            if action in {"train", "retrain", "refresh", "pretrain", "posttrain"}:
                 self.ready = False
                 self.full_artifacts_valid = False
                 self.model_ready = False
                 self.scorer = None
                 self.cluster_models = {}
-                self.start_pipeline(
-                    retrain=action == "retrain",
-                    refresh_data=action == "refresh",
-                )
+                if action == "posttrain":
+                    self.start_pipeline(retrain=True, refresh_data=False, mode="posttrain")
+                else:
+                    self.start_pipeline(
+                        retrain=action in {"retrain", "pretrain"},
+                        refresh_data=action == "refresh",
+                        mode="pretrain",
+                    )
                 return {"action": action, "started": True}
 
             if action == "retrain" or model_changed or activation_changed or stats_changed:
@@ -1776,6 +1867,44 @@ class Runtime:
         snap["config"] = jsonable(self.config.to_dict())
         snap["artifacts"] = self._artifact_summary()
         snap["dataset"] = jsonable(self.dataset_meta)
+        meta = read_json(self.run_dir / "model_meta.json", default={})
+
+        def _stage_summary(filename: str) -> Dict[str, Any]:
+            data = read_json(self.run_dir / filename, default={})
+            return {
+                "history": data.get("history", []),
+                "steps": data.get("steps"),
+                "max_steps": data.get("max_steps"),
+                "best_step": data.get("best_step"),
+                "best_val_loss": data.get("best_val_loss"),
+                "last_val_loss": data.get("last_val_loss"),
+                "elapsed": data.get("elapsed"),
+                "stopped": data.get("stopped"),
+                "stopped_early": data.get("stopped_early"),
+                "label": data.get("stage_label"),
+            }
+
+        model_fp = self.config.model_fingerprint()
+        qa_fp = qa_fingerprint(self.config)
+        pre_summary = _stage_summary("training_history.json")
+        post_summary = _stage_summary("qa_training_history.json")
+        snap["training_stage"] = self.state.extra.get("training_stage")
+        snap["training_stages"] = {
+            "pretrain_ready": bool(
+                meta
+                and meta.get("fingerprint") == model_fp
+                and (self.run_dir / "model_stage1_best.pt").exists()
+            ),
+            "posttrain_ready": bool(
+                meta
+                and meta.get("fingerprint") == model_fp
+                and meta.get("qa_fingerprint") == qa_fp
+                and meta.get("stage2_ready", True)
+                and (self.run_dir / "model_stage2_best.pt").exists()
+            ),
+            "pretrain": pre_summary,
+            "posttrain": post_summary,
+        }
         return snap
 
     def _artifact_summary(self) -> Dict[str, Any]:

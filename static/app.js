@@ -447,8 +447,8 @@ function initControls() {
 
   $("btnGenerate").addEventListener("click", () => runGeneration(false));
   if ($("btnAsk")) $("btnAsk").addEventListener("click", () => runAsk());
-  if ($("btnHomeTrain")) $("btnHomeTrain").addEventListener("click", () => applyDraftAndStart("train"));
-  if ($("btnHomeRetrain")) $("btnHomeRetrain").addEventListener("click", () => applyDraftAndStart("retrain"));
+  if ($("btnHomePretrain")) $("btnHomePretrain").addEventListener("click", () => applyDraftAndStart("pretrain"));
+  if ($("btnHomePosttrain")) $("btnHomePosttrain").addEventListener("click", () => applyDraftAndStart("posttrain"));
   if ($("btnHomeLoad")) $("btnHomeLoad").addEventListener("click", () => startAction("load"));
   if ($("btnHomeStop")) $("btnHomeStop").addEventListener("click", stopRun);
   if ($("btnHomeQa")) $("btnHomeQa").addEventListener("click", () => clickTab("qa"));
@@ -913,7 +913,13 @@ async function applyDraftAndStart(action) {
     toast("Config ist ungültig — siehe Hyperparameter-Fehler.", "error");
     return;
   }
-  const labels = { train: "Training starten", retrain: "Neu trainieren", refresh: "Daten neu laden und trainieren" };
+  const labels = {
+    train: "Pre-Training starten",
+    retrain: "Pre-Training neu trainieren",
+    refresh: "Daten neu laden und Pre-Training starten",
+    pretrain: "Pre-Training gestartet",
+    posttrain: "Post-Training gestartet",
+  };
   try {
     const res = await api("/api/config", {
       method: "POST",
@@ -1216,7 +1222,7 @@ function renderHomeStatus(st) {
     }
   }
   const busy = !!st.running;
-  ["btnHomeTrain", "btnHomeRetrain", "btnHomeLoad"].forEach((id) => {
+  ["btnHomeLoad", "btnHomePretrain", "btnHomePosttrain"].forEach((id) => {
     if ($(id)) $(id).disabled = busy;
   });
   if ($("btnHomeStop")) {
@@ -1226,36 +1232,101 @@ function renderHomeStatus(st) {
   renderHomeLive(st);
 }
 
-function renderHomeLive(st) {
-  if (!st) return;
-  const hist = st.live_history || [];
-  const extra = st.extra || {};
-  const chart = $("homeLiveLossChart");
+function renderHomeStageCard(st, stageKey) {
+  const isPre = stageKey === "pretrain";
+  const prefix = isPre ? "homePre" : "homePost";
+  const stages = st.training_stages || {};
+  const summary = stages[isPre ? "pretrain" : "posttrain"] || {};
+  const running = !!st.running;
+  const active = running && st.training_stage === stageKey;
+  const liveHist = st.live_history || [];
+  const hist = active ? liveHist : (summary.history || []);
+  const chart = $(`${prefix}LossChart`);
   if (chart) {
     const series = [];
     if (hist.length) {
-      series.push({ name: "train", color: "#60a5fa", points: hist.map((e) => [e.step, e.train_loss]) });
+      series.push({ name: "train", color: isPre ? "#60a5fa" : "#c084fc", points: hist.map((e) => [e.step, e.train_loss]) });
       const val = hist.filter((e) => e.val_loss != null).map((e) => [e.step, e.val_loss]);
       if (val.length) series.push({ name: "val", color: "#fbbf24", points: val });
     }
     drawLineChart(chart, series, {
       xLabel: "step",
       yLabel: "loss",
-      empty: st.stage === "training" ? "Warte auf den ersten Loss ..." : "Noch kein Training.",
+      empty: active
+        ? "Warte auf den ersten Loss ..."
+        : (isPre ? "Noch kein Pre-Training." : "Noch kein Post-Training."),
     });
   }
-  if ($("homeLiveStageHint")) $("homeLiveStageHint").textContent = st.message || "";
-  if ($("homeLiveMetrics")) {
-    const kv = [
-      ["Stage", st.stage],
+  const preReady = !!stages.pretrain_ready;
+  const ready = !!stages[isPre ? "pretrain_ready" : "posttrain_ready"];
+  const badge = $(`${prefix}Badge`);
+  if (badge) {
+    if (active) {
+      badge.textContent = "läuft";
+      badge.className = "badge warn";
+    } else if (ready) {
+      badge.textContent = "fertig";
+      badge.className = "badge ok";
+    } else if (!isPre && !preReady) {
+      badge.textContent = "wartet auf Pre";
+      badge.className = "badge warn";
+    } else {
+      badge.textContent = "ausstehend";
+      badge.className = "badge muted";
+    }
+  }
+  const btn = $(isPre ? "btnHomePretrain" : "btnHomePosttrain");
+  if (btn) {
+    btn.disabled = running;
+    btn.textContent = ready
+      ? (isPre ? "Pre-Training neu starten" : "Post-Training neu starten")
+      : (isPre ? "Pre-Training starten" : "Post-Training starten");
+  }
+  const hint = $(`${prefix}Hint`);
+  if (hint) {
+    if (active) {
+      hint.textContent = st.message || "läuft ...";
+    } else if (isPre) {
+      hint.textContent = "Manueller Start, unabhängig von Stufe 2.";
+    } else {
+      hint.textContent = preReady
+        ? "Startet erst auf Klick und nutzt das Pre-Training als Basis."
+        : "Zuerst muss das Pre-Training abgeschlossen sein.";
+    }
+  }
+  const box = $(`${prefix}Metrics`);
+  if (!box) return;
+  const extra = st.extra || {};
+  let kv;
+  if (active) {
+    kv = [
+      ["Status", "läuft"],
       ["Step", extra.step ?? "–"],
       ["Train Loss", fmtNum(extra.train_loss, 4)],
       ["Val Loss", fmtNum(extra.val_loss, 4)],
       ["LR", extra.lr != null ? Number(extra.lr).toExponential(2) : "–"],
       ["Laufzeit", fmtDuration(st.elapsed)],
     ];
-    $("homeLiveMetrics").innerHTML = kv.map(([k, v]) => `<div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(String(v ?? "–"))}</div>`).join("");
+  } else if (ready || summary.steps != null) {
+    kv = [
+      ["Status", ready ? "fertig" : "gespeichert"],
+      ["Schritte", summary.steps != null ? `${summary.steps} / ${summary.max_steps ?? "?"}` : "–"],
+      ["Best Step", summary.best_step ?? "–"],
+      ["Best Val Loss", fmtNum(summary.best_val_loss, 4)],
+      ["Val Loss (letzt)", fmtNum(summary.last_val_loss, 4)],
+      ["Laufzeit", summary.elapsed != null ? fmtDuration(summary.elapsed) : "–"],
+    ];
+  } else {
+    kv = [["Status", isPre ? "noch nicht trainiert" : (preReady ? "noch nicht trainiert" : "wartet auf Pre-Training")]];
   }
+  box.innerHTML = kv.map(([k, v]) => `<div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(String(v ?? "–"))}</div>`).join("");
+}
+
+function renderHomeLive(st) {
+  if (!st) return;
+  renderHomeStageCard(st, "pretrain");
+  renderHomeStageCard(st, "posttrain");
+
   const live = st.live || {};
   const meta = live.meta || {};
   const r = st.readiness || {};

@@ -483,7 +483,10 @@ class Config:
                 "train": {
                     k: v
                     for k, v in dataclasses.asdict(self.train).items()
-                    if k not in {"quick", "num_threads"}
+                    if k not in {
+                        "quick", "num_threads",
+                        "qa_enabled", "qa_max_steps", "qa_learning_rate", "qa_val_fraction",
+                    }
                 },
             }
         )

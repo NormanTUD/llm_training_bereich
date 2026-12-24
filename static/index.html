@@ -62,14 +62,12 @@
         <div class="eyebrow">Zarathustra Feature Space Lab</div>
         <h1>Alles auf einen Blick</h1>
         <p class="hint">
-          Zweistufiges Mini-LLM: Stufe 1 lernt den Zarathustra-Text, Stufe 2 antwortet auf
-          Fragen. Alle Analysen, Daten, Modelle und Generatoren sind über die linke
-          Navigation direkt erreichbar.
+          Zweistufiges Mini-LLM mit getrenntem, manuellem Training: Pre-Training lernt
+          den Zarathustra-Text, Post-Training trainiert auf Fragen &amp; Antworten.
+          Beide Stufen haben eigene Loss-Plots und Buttons auf dieser Startseite.
         </p>
       </div>
       <div class="hero-actions">
-        <button id="btnHomeTrain" class="btn primary">Training starten</button>
-        <button id="btnHomeRetrain" class="btn danger">Neu trainieren</button>
         <button id="btnHomeLoad" class="btn ghost">Vorhandenes laden</button>
         <button id="btnHomeQa" class="btn">Frage stellen</button>
         <button id="btnHomeStop" class="btn danger" disabled>Stoppen</button>
@@ -109,27 +107,51 @@
       </div>
     </div>
 
-    <div class="grid two">
-      <div class="card">
+    <div class="grid two stage-grid">
+      <div class="card training-stage-card">
         <div class="card-head">
-          <h2>Live-Training</h2>
-          <span class="hint" id="homeLiveStageHint"></span>
+          <div>
+            <h2>1 · Pre-Training</h2>
+            <span class="hint">Stufe 1: lernt auf dem Zarathustra-Text selbst</span>
+          </div>
+          <span class="badge muted" id="homePreBadge">–</span>
         </div>
-        <canvas id="homeLiveLossChart" class="chart"></canvas>
-        <div id="homeLiveMetrics" class="kv" style="margin-top:10px"></div>
-        <div class="formula-inline">
-          <div class="math" data-tex="\mathcal{L}_{\text{batch}} = -\frac{1}{T}\sum_{t=1}^{T}\log p_\theta(x_t\mid x_{&lt;t})"></div>
+        <div class="row gap" style="margin-bottom:10px">
+          <button id="btnHomePretrain" class="btn primary">Pre-Training starten</button>
+          <span class="hint" id="homePreHint">Manueller Start, unabhängig von Stufe 2.</span>
         </div>
+        <canvas id="homePreLossChart" class="chart"></canvas>
+        <div id="homePreMetrics" class="kv" style="margin-top:10px"></div>
       </div>
-      <div class="card">
+      <div class="card training-stage-card">
         <div class="card-head">
-          <h2>Live-Aktivität</h2>
-          <span class="badge muted" id="homeLiveFeatureBadge">–</span>
+          <div>
+            <h2>2 · Post-Training</h2>
+            <span class="hint">Stufe 2: trainiert auf Fragen &amp; Antworten (mit Tippfehlern)</span>
+          </div>
+          <span class="badge muted" id="homePostBadge">–</span>
         </div>
-        <div class="progress"><div id="homeLiveFeatureProgress" class="progress-fill"></div></div>
-        <div id="homeLiveFeatureStatus" class="kv" style="margin-top:10px"></div>
-        <h3 style="margin-top:14px">Letzte Log-Zeilen</h3>
-        <pre id="homeLiveLog" class="log" style="max-height:180px"></pre>
+        <div class="row gap" style="margin-bottom:10px">
+          <button id="btnHomePosttrain" class="btn primary">Post-Training starten</button>
+          <span class="hint" id="homePostHint">Startet erst auf Klick und nutzt das Pre-Training als Basis.</span>
+        </div>
+        <canvas id="homePostLossChart" class="chart"></canvas>
+        <div id="homePostMetrics" class="kv" style="margin-top:10px"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Live-Aktivität</h2>
+        <span class="badge muted" id="homeLiveFeatureBadge">–</span>
+      </div>
+      <div class="progress"><div id="homeLiveFeatureProgress" class="progress-fill"></div></div>
+      <div class="grid two" style="margin-top:10px; margin-bottom:0">
+        <div id="homeLiveFeatureStatus" class="kv"></div>
+        <div>
+          <h3>Letzte Log-Zeilen</h3>
+          <pre id="homeLiveLog" class="log" style="max-height:180px"></pre>
+        </div>
       </div>
     </div>
 
@@ -211,10 +233,10 @@
         <div class="card-head">
           <h2>Pipeline</h2>
           <div class="row gap">
-            <button id="btnTrain" class="btn primary">Training starten</button>
+            <button id="btnTrain" class="btn primary">Pre-Training starten</button>
             <button id="btnLoad" class="btn ghost">Vorhandenes laden</button>
-            <button id="btnRetrain" class="btn danger">Neu trainieren</button>
-            <button id="btnRefreshData" class="btn ghost">Daten laden &amp; trainieren</button>
+            <button id="btnRetrain" class="btn danger">Pre-Training neu</button>
+            <button id="btnRefreshData" class="btn ghost">Daten laden &amp; Pre-Training</button>
             <button id="btnStop" class="btn danger" disabled>Stoppen</button>
             <button id="btnExplainer" class="btn ghost">Explainer</button>
           </div>

@@ -27,9 +27,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--port", type=int, default=None, help="Server-Port (default 8765)")
     p.add_argument("--no-browser", action="store_true", help="Browser nicht automatisch oeffnen")
     p.add_argument("--no-server", action="store_true", help="Nur Pipeline ausfuehren, keinen Server starten")
-    p.add_argument("--train", action="store_true", help="Training direkt beim Start beginnen")
+    p.add_argument("--train", action="store_true", help="Pre-Training (Text) direkt beim Start beginnen")
+    p.add_argument("--pretrain", action="store_true", help="Pre-Training (Text) starten/neu trainieren")
+    p.add_argument("--posttrain", action="store_true", help="Post-Training (Fragen/Antworten) manuell starten")
     p.add_argument("--no-train", action="store_true", help="Nur vorhandene Artefakte laden, nicht trainieren")
-    p.add_argument("--retrain", action="store_true", help="Modell neu trainieren (impliziert --train)")
+    p.add_argument("--retrain", action="store_true", help="Pre-Training neu trainieren (impliziert --train)")
     p.add_argument("--refresh-data", action="store_true", help="Text erneut herunterladen/bereinigen")
     p.add_argument("--quick", action="store_true", help="Kleiner Smoke-Test-Modus")
     p.add_argument("--max-chars", type=int, default=None, help="Text auf N Zeichen begrenzen (0=alles)")
@@ -183,10 +185,18 @@ def main(argv: list[str] | None = None) -> int:
     if args.no_train:
         mode = runtime.load_ready_or_idle()
         print(f"[zarathustra] Kein Training gestartet (Modus: {mode}).")
-    elif args.train or args.retrain:
-        runtime.start_pipeline(retrain=args.retrain, refresh_data=args.refresh_data)
+    elif args.posttrain:
+        runtime.start_pipeline(retrain=True, mode="posttrain")
         started_training = True
-        print("[zarathustra] Training gestartet (explizit per CLI).")
+        print("[zarathustra] Post-Training (Fragen/Antworten) gestartet.")
+    elif args.train or args.retrain or args.pretrain:
+        runtime.start_pipeline(
+            retrain=args.retrain or args.pretrain,
+            refresh_data=args.refresh_data,
+            mode="pretrain",
+        )
+        started_training = True
+        print("[zarathustra] Pre-Training (Text) gestartet (explizit per CLI).")
     else:
         mode = runtime.load_ready_or_idle()
         print(

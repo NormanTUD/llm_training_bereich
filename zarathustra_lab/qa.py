@@ -129,6 +129,69 @@ def _join_question(prefix: str, body: str) -> str:
     return f"{prefix}{body}".strip()
 
 
+def _typo_word(text: str, rng: random.Random) -> str:
+    matches = list(re.finditer(r"[A-Za-zÄÖÜäöüß]{4,}", text))
+    if not matches:
+        return text
+    match = rng.choice(matches)
+    word = match.group(0)
+    op = rng.randrange(4)
+    if op == 0 and len(word) >= 4:
+        i = rng.randrange(1, max(2, len(word) - 1))
+        word = word[:i] + word[i + 1] + word[i] + word[i + 2:]
+    elif op == 1 and len(word) >= 4:
+        i = rng.randrange(len(word))
+        word = word[:i] + word[i + 1:]
+    elif op == 2:
+        i = rng.randrange(len(word))
+        word = word[:i] + word[i] + word[i:]
+    else:
+        vowels = "aeiouäöü"
+        positions = [i for i, ch in enumerate(word) if ch.lower() in vowels]
+        if positions:
+            i = rng.choice(positions)
+            repl = rng.choice([v for v in vowels if v != word[i].lower()])
+            word = word[:i] + (repl.upper() if word[i].isupper() else repl) + word[i + 1:]
+    return text[:match.start()] + word + text[match.end():]
+
+
+def add_question_noise(question: str, rng: random.Random) -> str:
+    """Make questions look like messy human input: typos, punctuation, filler."""
+    s = question
+    if s.endswith("?"):
+        roll = rng.random()
+        if roll < 0.28:
+            s = s[:-1]
+        elif roll < 0.36:
+            s = s + "?"
+        elif roll < 0.42:
+            s = s[:-1] + "."
+        elif roll < 0.48:
+            s = s[:-1] + " ?"
+    elif rng.random() < 0.22:
+        s = s.rstrip(".!") + "?"
+
+    if rng.random() < 0.18 and s:
+        s = s[0].lower() + s[1:]
+    if rng.random() < 0.28:
+        s = rng.choice(["sag mal, ", "hey, ", "mal ehrlich: ", "bitte ", "kurz gefragt: ", "ich frage mal: "]) + s
+    if rng.random() < 0.14:
+        s = s + rng.choice([" danke", " bitte", " ?", "...", " ok"])
+    if rng.random() < 0.55:
+        s = _typo_word(s, rng)
+    if rng.random() < 0.16:
+        s = s.replace(", ", " ")
+    if rng.random() < 0.12:
+        s = s.replace("?", "")
+    if rng.random() < 0.12:
+        s = s.replace("ä", "ae").replace("ö", "oe").replace("ü", "ue").replace("ß", "ss")
+    if rng.random() < 0.10:
+        s = s.replace("»", '"').replace("«", '"')
+    if rng.random() < 0.08:
+        s = s.replace("  ", " ")
+    return s.strip()
+
+
 def generate_qa_pairs(
     paragraphs: Sequence[str],
     count: int = 1000,
@@ -199,6 +262,15 @@ def generate_qa_pairs(
             answer = answer[0].upper() + answer[1:]
         if not question or not answer:
             return False
+        noisy = rng.random() < 0.55
+        if noisy:
+            for _ in range(6):
+                candidate = add_question_noise(question, rng)
+                if len(candidate) <= 185 and candidate.casefold() not in seen_questions:
+                    question = candidate
+                    break
+            else:
+                noisy = False
         if len(question) > 185 or len(answer) > 155:
             return False
         if len(question) + len(answer) > 290:
@@ -213,6 +285,7 @@ def generate_qa_pairs(
                 "question": question,
                 "answer": answer,
                 "kind": kind,
+                "question_style": "noisy" if noisy else "clean",
                 "paragraph_index": int(para_idx),
                 "source": para,
             }
@@ -344,8 +417,11 @@ def generate_qa_dataset(
     pairs = generate_qa_pairs(paragraphs, count=count, seed=seed)
     write_qa_jsonl(out_path, pairs)
     counts: Dict[str, int] = {}
+    noisy_counts: Dict[str, int] = {}
     for pair in pairs:
         counts[pair["kind"]] = counts.get(pair["kind"], 0) + 1
+        style = str(pair.get("question_style", "clean"))
+        noisy_counts[style] = noisy_counts.get(style, 0) + 1
     meta = {
         "format_version": QA_FORMAT_VERSION,
         "count": len(pairs),
@@ -353,6 +429,7 @@ def generate_qa_dataset(
         "text_path": str(text_path),
         "sha256": hashlib.sha256(Path(out_path).read_bytes()).hexdigest(),
         "kinds": counts,
+        "question_styles": noisy_counts,
     }
     log(
         f"QA: {len(pairs)} Fragen/Antworten aus {len(paragraphs)} Absätzen erzeugt "

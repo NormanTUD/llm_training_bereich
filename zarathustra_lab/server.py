@@ -289,11 +289,17 @@ class AppHandler(BaseHTTPRequestHandler):
             if path == "/api/start":
                 action = body.get("action", "load")
                 if action == "train":
-                    started = self.runtime.start_pipeline(retrain=False)
+                    started = self.runtime.start_pipeline(retrain=False, mode="pretrain")
                 elif action == "retrain":
-                    started = self.runtime.start_pipeline(retrain=True)
+                    started = self.runtime.start_pipeline(retrain=True, mode="pretrain")
+                elif action == "pretrain":
+                    started = self.runtime.start_pipeline(retrain=True, mode="pretrain")
+                elif action == "posttrain":
+                    started = self.runtime.start_pipeline(retrain=True, mode="posttrain")
                 elif action == "refresh":
-                    started = self.runtime.start_pipeline(retrain=False, refresh_data=True)
+                    started = self.runtime.start_pipeline(
+                        retrain=False, refresh_data=True, mode="pretrain"
+                    )
                 else:
                     mode = self.runtime.load_ready_or_idle()
                     self._send_json({"ok": True, "mode": mode, "status": self.runtime.status()})

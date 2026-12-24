@@ -239,6 +239,8 @@ class Runtime:
         self.pipeline_thread: Optional[threading.Thread] = None
         self.ready = False
         self.full_artifacts_valid = False
+        self.analysis_pending = False
+        self.analysis_active = False
         self.model_ready = False
         self.stop_event = threading.Event()
         self.live_stop_event = threading.Event()
@@ -541,7 +543,18 @@ class Runtime:
         live_running = self.live_thread is not None and self.live_thread.is_alive()
         live_stage = live_snap.get("stage")
         live_message = live_snap.get("message")
-        if self.state.error:
+        if self.analysis_pending and not self.ready and not self.state.error and not self.stopped and not self.is_running():
+            title = "Training fertig — Analyse auf allen Daten ausstehend."
+            detail = (
+                "Aktivierungen, Statistik, Cluster, Metriken und Voronoi wurden nach dem "
+                "Training nicht automatisch berechnet."
+            )
+            actionable = (
+                "Klicke auf der Startseite oder im Pipeline-Tab auf "
+                "„Analyse auf allen Daten“ — dann wird der komplette Trainingskorpus "
+                "einmal durchgegangen."
+            )
+        elif self.state.error:
             title = "Pipeline-Fehler."
             detail = "Ein Schritt ist fehlgeschlagen; die Artefakte sind unvollständig."
             actionable = "Öffne den Pipeline-Tab und lies den Fehler im Log. Behebe die Ursache und starte den Lauf erneut."
@@ -870,6 +883,8 @@ class Runtime:
                 return False
             self.ready = False
             self.full_artifacts_valid = False
+            self.analysis_pending = False
+            self.analysis_active = False
             self.model_ready = False
             self.voronoi_index = {}
             self.voronoi_analyzer = None
@@ -1271,58 +1286,22 @@ class Runtime:
                     label="full",
                 )
 
-            self.state.set_stage("activations", "Aktivierungen ...", 0.0)
-            self.activation_index = extract_activations(
-                cfg,
-                model,
-                token_data,
-                self.device,
-                cfg.activation_fingerprint(),
-                state=self.state,
-                log=self.state.log,
-                stop_event=self.stop_event,
+            self.analysis_pending = True
+            self.analysis_active = False
+            self.ready = False
+            self.full_artifacts_valid = False
+            self.state.finish(
+                "Training fertig — Analyse/Voronoi noch nicht berechnet. "
+                "Klicke „Analyse auf allen Daten“."
             )
-
-            self.state.set_stage("stats", "Statistik, PCA, kNN ...", 0.0)
-            self.stats_index = compute_stats(
-                cfg,
-                token_data,
-                stats_fingerprint(cfg),
-                state=self.state,
-                log=self.state.log,
-                stop_event=self.stop_event,
+            for pending_stage in ("activations", "stats", "clusters", "metrics", "voronoi"):
+                self.state.stage_status[pending_stage] = "pending"
+                self.state.stage_progresses[pending_stage] = 0.0
+            self.state.extra["analysis_pending"] = True
+            self.state.log(
+                "Training abgeschlossen. Aktivierungen/Cluster/Metriken/Voronoi werden "
+                "nicht automatisch berechnet — nutze „Analyse auf allen Daten“."
             )
-
-            self.state.set_stage("clusters", "Voronoi-Cluster bauen ...", 0.0)
-            self._build_all_clusters(state=self.state)
-
-            self.state.set_stage("metrics", "Novelty-Metriken ...", 0.0)
-            self.metrics_index = compute_metrics_artifacts(
-                cfg,
-                token_data,
-                state=self.state,
-                log=self.state.log,
-                stop_event=self.stop_event,
-            )
-
-            self.state.set_stage("voronoi", "Voronoi-Kerne ...", 0.0)
-            self._build_voronoi(cfg, token_data, state=self.state)
-
-            write_json(
-                self.run_dir / "ready.json",
-                {
-                    "model": model_fp,
-                    "activation": cfg.activation_fingerprint(),
-                    "stats": stats_fingerprint(cfg),
-                    "cluster": cfg.cluster_fingerprint(),
-                    "created_at": now_iso(),
-                    "config": cfg.to_dict(),
-                },
-            )
-            self.full_artifacts_valid = True
-            self.ensure_loaded(force=True)
-            self.state.finish("Bereit.")
-            self.state.log("Pipeline abgeschlossen.")
         except StopRequested as exc:
             self._handle_stopped(str(exc) or "Lauf gestoppt.")
         except Exception:  # noqa: BLE001
@@ -1330,6 +1309,148 @@ class Runtime:
             self._last_error = err
             self.state.fail(err)
             self.state.log("PIPELINE-FEHLER:\n" + err)
+
+    def _compute_full_analysis(
+        self,
+        cfg: Config,
+        model: Any,
+        token_data: Dict[str, Any],
+        model_fp: str,
+    ) -> None:
+        self.state.set_stage("activations", "Aktivierungen auf allen Daten ...", 0.0)
+        self.activation_index = extract_activations(
+            cfg,
+            model,
+            token_data,
+            self.device,
+            cfg.activation_fingerprint(),
+            state=self.state,
+            log=self.state.log,
+            stop_event=self.stop_event,
+        )
+
+        self.state.set_stage("stats", "Statistik, PCA, kNN (alle Daten) ...", 0.0)
+        self.stats_index = compute_stats(
+            cfg,
+            token_data,
+            stats_fingerprint(cfg),
+            state=self.state,
+            log=self.state.log,
+            stop_event=self.stop_event,
+        )
+
+        self.state.set_stage("clusters", "Voronoi-Cluster bauen (alle Daten) ...", 0.0)
+        self._build_all_clusters(state=self.state)
+
+        self.state.set_stage("metrics", "Novelty-Metriken (alle Daten) ...", 0.0)
+        self.metrics_index = compute_metrics_artifacts(
+            cfg,
+            token_data,
+            state=self.state,
+            log=self.state.log,
+            stop_event=self.stop_event,
+        )
+
+        self.state.set_stage("voronoi", "Voronoi-Kerne (alle Daten) ...", 0.0)
+        self._build_voronoi(cfg, token_data, state=self.state)
+
+        write_json(
+            self.run_dir / "ready.json",
+            {
+                "model": model_fp,
+                "activation": cfg.activation_fingerprint(),
+                "stats": stats_fingerprint(cfg),
+                "cluster": cfg.cluster_fingerprint(),
+                "created_at": now_iso(),
+                "config": cfg.to_dict(),
+                "analysis": "manual_full",
+            },
+        )
+        self.full_artifacts_valid = True
+        self.analysis_pending = False
+        self.analysis_active = False
+        self.ensure_loaded(force=True)
+        self.state.finish("Analyse auf allen Daten fertig.")
+        self.state.log("Analyse auf allen Daten abgeschlossen.")
+
+    def _analysis_worker(self) -> None:
+        try:
+            cfg = self.config
+            ensure_dir(self.run_dir)
+            cfg.save(self.run_dir / "config.json")
+            self.state.log(
+                "Analyse auf allen Daten: Aktivierungen, Statistik, Cluster, Metriken und Voronoi ..."
+            )
+            if self.tokenizer is None:
+                self.tokenizer = load_tokenizer(cfg)
+            if self.token_data is None:
+                self.token_data = load_token_data(cfg)
+            with self.model_lock:
+                model = self.model
+            if model is None:
+                model, payload = load_best_model(cfg, self.device)
+            model.set_mlp_mode(cfg.activations.mlp_mode)
+            model.to(self.device)
+            self._compute_full_analysis(cfg, model, self.token_data, cfg.model_fingerprint())
+        except StopRequested as exc:
+            self.analysis_active = False
+            self._handle_stopped(str(exc) or "Analyse gestoppt.")
+        except Exception:  # noqa: BLE001
+            self.analysis_active = False
+            err = traceback.format_exc()
+            self._last_error = err
+            self.state.fail(err)
+            self.state.log("ANALYSE-FEHLER:\n" + err)
+
+    def start_full_analysis(self) -> bool:
+        with self.lock:
+            if self.is_running():
+                return False
+            cfg = self.config
+            run_dir = ensure_dir(cfg.data.run_dir)
+            if not (run_dir / "model_best.pt").exists() and not (run_dir / "model_last.pt").exists():
+                raise RuntimeError(
+                    "Kein trainiertes Modell gefunden. Bitte zuerst Pre- oder Post-Training starten."
+                )
+            if not (run_dir / "tokenizer.json").exists() or not (run_dir / "tokens.npy").exists():
+                raise RuntimeError(
+                    "Keine Trainingsdaten/Tokenizer gefunden. Bitte zuerst trainieren."
+                )
+            self.ready = False
+            self.full_artifacts_valid = False
+            self.analysis_pending = True
+            self.analysis_active = True
+            self.voronoi_index = {}
+            self.voronoi_analyzer = None
+            self._activation_arrays.clear()
+            self._context_record_cache.clear()
+            self._likelihood_cache.clear()
+            self._paragraphs = None
+            self._full_text = None
+            self._full_encoding = None
+            self._training_text_norm = None
+            self.stopped = False
+            self.stop_requested = False
+            self.stop_event.clear()
+            self.live_stop_event.clear()
+            try:
+                (run_dir / "ready.json").unlink()
+            except FileNotFoundError:
+                pass
+            self.state.started_at = time.time()
+            self.state.finished_at = None
+            self.state.error = None
+            self.state.extra = {"analysis_pending": True, "analysis_active": True}
+            self.state.live_history.clear()
+            self.state.stage_status = {s: "pending" for s in STAGES}
+            self.state.stage_progresses = {s: 0.0 for s in STAGES}
+            self.pipeline_thread = threading.Thread(
+                target=self._analysis_worker,
+                daemon=True,
+                name="zarathustra-analysis",
+            )
+            self.pipeline_thread.start()
+            return True
 
     def _on_checkpoint(self, path: Path, step: int, val_loss: Optional[float]) -> None:
         model, _ = load_model(path, device=self.device)
@@ -2082,6 +2203,9 @@ class Runtime:
         post_summary = _stage_summary("qa_training_history.json")
         snap["batch_plan"] = auto_batch_plan(self.config)
         snap["gpu"] = read_gpu_memory()
+        snap["analysis_pending"] = bool(self.analysis_pending)
+        snap["analysis_active"] = bool(self.analysis_active)
+        snap["analysis_ready"] = bool(self.ready)
         snap["training_stage"] = self.state.extra.get("training_stage")
         snap["training_stages"] = {
             "pretrain_ready": bool(
